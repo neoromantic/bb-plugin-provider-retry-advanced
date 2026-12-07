@@ -77,7 +77,7 @@ was. Workflows noticed running are stored as described below.
   overload or limit), and blocks new ones.
 - A failure superseded by a later turn on the same thread.
 - BB Workflows runs and their hidden workers (BB's Workflows plugin, `bb
-  workflows`): the workflow engine retries, replays and retires its own
+workflows`): the workflow engine retries, replays and retires its own
   workers, and resuming a run is its decision. Only Claude Code's own
   in-session workflows (below) are continued.
 - Providers other than Codex and Claude Code (no known probe target).
@@ -190,8 +190,8 @@ died (no evidence that it is dead, so nothing is sent).
 
 ```sh
 bun install --frozen-lockfile
-bun run format  # oxfmt
-bun run check   # oxfmt check and oxlint, then TypeScript 7, as upstream, then Knip
+bun fmt         # format in place
+bun run check   # bun fmt --check and oxlint, then TypeScript 7, as upstream, then Knip
 bun test        # bun:test, includes the upstream tests ported from vitest
 bun run bundle   # official bb-app 0.48.0; build SDK 0.6.94
 ```

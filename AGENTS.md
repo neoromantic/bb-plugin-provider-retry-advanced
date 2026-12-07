@@ -22,7 +22,7 @@ Where they conflict, the project section wins.
 Use the project section's native commands for checks, offline tests and builds:
 
 - Bun: `bun run <script>` (`check`, or `lint` and `typecheck`; `test`, `test:e2e`, `build`).
-  `bun run format` formats; `check` fails on unformatted code and on lint errors.
+  `bun fmt` formats; `check` fails on unformatted code and on lint errors.
 - Python: the documented `uv run` / `uvx` commands, such as pytest, unittest and ruff.
 - Go: the documented `go` commands from `go.mod`. Do not add Bun wrappers for Python or Go.
 - Use Bun, uv or Go modules for installs. Use npm only for `npm publish` and `npm view`.
@@ -73,7 +73,7 @@ Use the project section's native commands for checks, offline tests and builds:
 - `AGENTS.md` is the canonical instruction file. `CLAUDE.md` contains only `@AGENTS.md`.
 - Files marked "managed by devkit" (this block, `SECURITY.md`, `CONTRIBUTING.md`, the PR
   template, `.gitleaks.toml`, `.github/zizmor.yml`, `renovate.json`, `lefthook.yml`, the
-  CI stub, `.oxfmtrc.jsonc`, the `.oxlintrc.devkit*.jsonc` configs and the usage telemetry
+  CI stub, the `.oxlintrc.devkit*.jsonc` configs and the usage telemetry
   clients) are synced from devkit. Change them there, not here.
 
 <!-- /devkit:agents -->
@@ -84,11 +84,11 @@ A server-side BB plugin (TypeScript, Bun for tooling). BB loads `server.ts` thro
 `dist/server.js`; `dist/` is committed because BB's Git installs need the built artifact.
 
 - Install: `bun install --frozen-lockfile`
-- Format: `bun run format` (oxfmt). Lint: `bun run lint` (oxlint with the landmines rules).
-- Check: `bun run check` (`format:check` and `lint`, then TypeScript 7, as upstream BB, then
+- Format: `bun fmt`. Lint: `bun run lint` (oxlint with the landmines rules).
+- Check: `bun run check` (`bun fmt --check` and `lint`, then TypeScript 7, as upstream BB, then
   `check:knip`: Knip finds unused files and dependencies and unlisted or unresolved imports;
   `knip.json` skips the built `dist/` and the `bb-app` CLI that `bundle` fetches with `bunx`).
-  oxfmt and oxlint skip the built `dist/`.
+  `bun fmt` and oxlint skip the built `dist/`.
 - Test: `bun test` (offline; `test/fake-core.ts` restates BB core's retry and dispatch-hook rules)
 - `test/setup.ts` replaces `better-sqlite3`, which Bun cannot load and the plugin never uses, for
   the SDK test host's import. It is the one module double, a documented exception: see "Test
@@ -98,7 +98,7 @@ A server-side BB plugin (TypeScript, Bun for tooling). BB loads `server.ts` thro
   not run BB.
 - `src/retry-policy.ts`, `src/retry-contract.ts`, `src/queued-retries.ts` and `src/diagnostics.ts`
   are unchanged from upstream BB. Keep them so; record any change in `NOTICE`. That is why
-  `.prettierignore` keeps oxfmt off them and `.oxlintrc.json` lets them keep upstream's return
+  `.prettierignore` keeps `bun fmt` off them and `.oxlintrc.json` lets them keep upstream's return
   types.
 - Never retry, send to or stop real threads from tests. Tests use the fake core only.
 

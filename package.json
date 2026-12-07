@@ -30,10 +30,8 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "bun run format:check && bun run lint && tsc --noEmit && bun run check:knip",
+    "check": "bun fmt --check && bun run lint && tsc --noEmit && bun run check:knip",
     "check:knip": "knip",
-    "format": "oxfmt",
-    "format:check": "oxfmt --check",
     "lint": "oxlint --deny-warnings",
     "test": "bun test",
     "bundle": "bunx --package bb-app@0.48.0 bb plugin build . && bun -e \"const f = 'dist/server.js.map'; await Bun.write(f, (await Bun.file(f).text()).replaceAll(process.cwd() + '/', '../../'))\""
@@ -48,7 +46,6 @@
     "cron-parser": "5.5.0",
     "hono": "4.11.9",
     "knip": "6.45.1",
-    "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
     "typescript": "7.0.2"
   },
@@ -66,5 +63,6 @@
     "skills": [
       "skills"
     ]
-  }
+  },
+  "packageManager": "bun@1.4.5"
 }
