@@ -11,8 +11,7 @@ export type TransportRoute = { kind: "provider"; target: ProbeTargetId } | { kin
 export type ProbeTargetId = "anthropic" | "chatgpt";
 
 export type FailureClass =
-  | { kind: "transport"; route: TransportRoute; signal: string }
-  | { kind: "other"; reason: string };
+  { kind: "transport"; route: TransportRoute; signal: string } | { kind: "other"; reason: string };
 
 /** The few fields of a stored thread event the classifier reads. */
 export interface EventLike {
