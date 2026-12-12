@@ -116,6 +116,8 @@ export function isAutomaticRetry(request: TurnRequest) {
 
 type EventsList = BbPluginApi["sdk"]["threads"]["events"]["list"];
 
+const EVENTS_PAGE_LIMIT = 100;
+
 export async function listEvents(
   bb: BbPluginApi,
   args: {
@@ -130,14 +132,24 @@ export async function listEvents(
   const list = bb.sdk.threads.events.list as unknown as (
     input: Record<string, unknown>,
   ) => ReturnType<EventsList>;
-  return (await list({
-    threadId: args.threadId,
-    ...(args.types === undefined ? {} : { types: args.types }),
-    ...(args.afterSeq === undefined ? {} : { afterSeq: String(args.afterSeq) }),
-    ...(args.beforeSeq === undefined ? {} : { beforeSeq: String(args.beforeSeq) }),
-    order: args.order,
-    limit: String(args.limit),
-  })) as unknown as RawEvent[];
+  const events: RawEvent[] = [];
+  let { afterSeq, beforeSeq } = args;
+  while (events.length < args.limit) {
+    const limit = Math.min(EVENTS_PAGE_LIMIT, args.limit - events.length);
+    const page = (await list({
+      threadId: args.threadId,
+      ...(args.types === undefined ? {} : { types: args.types }),
+      ...(afterSeq === undefined ? {} : { afterSeq: String(afterSeq) }),
+      ...(beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) }),
+      order: args.order,
+      limit: String(limit),
+    })) as unknown as RawEvent[];
+    events.push(...page);
+    if (page.length < limit) break;
+    if (args.order === "asc") afterSeq = page.at(-1)!.seq;
+    else beforeSeq = page.at(-1)!.seq;
+  }
+  return events;
 }
 
 export async function latestRequest(bb: BbPluginApi, threadId: string) {

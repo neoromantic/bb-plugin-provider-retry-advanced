@@ -516,7 +516,7 @@ describe("review cases: failed sends, several workflows, cancel", () => {
     expect(t.sends).toHaveLength(0);
   });
 
-  it("links a resume by the Workflow call's resumeFromRunId, not by name", async () => {
+  it("links a resume by the Workflow call's resumeFromRunId, not by name, past a page of other starts", async () => {
     const t = await setup();
     const id = "thr_runs";
     t.core.addThread({ id, providerId: "claude-code" });
@@ -534,6 +534,10 @@ describe("review cases: failed sends, several workflows, cancel", () => {
       execution: OPUS_ULTRACODE,
       initiator: "system",
     });
+    for (let i = 0; i < 150; i++) {
+      const command = t.core.startBackgroundTask(id, "local_bash");
+      t.core.closeBackgroundTask(id, command, "completed");
+    }
     const resumed = t.core.startWorkflowRun(id, "review", "wf_bbbb2222-002", "wf_bbbb2222-002");
     t.core.completeTurn(id);
     await t.scan();

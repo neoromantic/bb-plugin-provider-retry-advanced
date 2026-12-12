@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2
+
+- Read thread events in pages of at most 100. BB 0.52.0 rejects `threads.events.list` with a
+  `limit` over 100 (HTTP 400), so every workflow-recovery scan failed and the stall watchdog's
+  and follow-ups' tool-item counts could not be read. Each read keeps its window: longer reads
+  continue with `beforeSeq` (newest first) or `afterSeq` (oldest first).
+
 ## 0.2.1
 
 First public release of the 0.2 line; 0.2.0 was not published.

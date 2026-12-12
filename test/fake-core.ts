@@ -671,6 +671,8 @@ export class FakeCore {
             afterSeq?: string;
             beforeSeq?: string;
           }) => {
+            if (Number(args.limit ?? 100) > 100)
+              throw new Error("limit: Number must be less than or equal to 100");
             let rows = (this.events.get(args.threadId) ?? []).filter(
               (e) =>
                 (args.types === undefined || args.types.includes(e.type)) &&
