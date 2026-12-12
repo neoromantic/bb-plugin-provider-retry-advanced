@@ -23,14 +23,12 @@ In BB, disable **Provider retry**, then open **Community Plugins → Provider re
 
 ```sh
 bb plugin disable provider-retry
-bb plugin install git:https://github.com/neoromantic/bb-plugin-provider-retry-advanced.git@semver:^0.2.1 --yes
+bb plugin install git:https://github.com/neoromantic/bb-plugin-provider-retry-advanced.git@semver:^0.2.2 --yes
 ```
 
-npm publication is pending; use the Git command above for now.
-
-```sh
-bb plugin install npm:bb-plugin-provider-retry-advanced@0.2.1 --yes
-```
+Use 0.2.2 or later on BB 0.52.0 and later. BB 0.52.0 returns at most 100 thread events per
+request and rejects larger ones; earlier versions asked for 200, so workflow recovery and the
+stall and follow-up checks failed. 0.2.2 reads events in pages of 100.
 
 ### Existing installations
 
