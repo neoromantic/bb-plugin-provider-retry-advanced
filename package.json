@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-provider-retry-advanced",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "BB's provider retry plus automatic resume after lost connectivity, with optional restart workflow recovery, stalled-turn watchdog and continuation follow-ups.",
   "keywords": [
     "bb-plugin"
