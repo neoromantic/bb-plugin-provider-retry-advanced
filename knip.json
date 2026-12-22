@@ -3,5 +3,5 @@
   "include": ["files", "dependencies", "devDependencies", "unlisted", "unresolved", "binaries"],
   "entry": ["server.ts"],
   "ignoreFiles": ["dist/**"],
-  "ignoreDependencies": ["bb-app"]
+  "ignoreDependencies": ["bb-app", "@interfere/landmines"]
 }
