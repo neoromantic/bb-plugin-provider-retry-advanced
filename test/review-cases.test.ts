@@ -116,9 +116,8 @@ it("honours a hold placed while a stock availability RPC is pending", async () =
   core.addThread({ id: "review-thread", providerId: "codex" });
   const requestId = core.startTurn("review-thread", { input: [], execution: CODEX_HIGH });
   core.failTurn("review-thread", FAILURES.rateLimit);
-  let host: ReturnType<typeof createFakePluginHost>;
   const sdk = core.sdk();
-  host = createFakePluginHost({
+  const host: ReturnType<typeof createFakePluginHost> = createFakePluginHost({
     pluginId: "provider-retry-advanced",
     sdk: {
       ...sdk,

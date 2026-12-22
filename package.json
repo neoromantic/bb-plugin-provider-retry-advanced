@@ -30,9 +30,9 @@
   ],
   "type": "module",
   "scripts": {
-    "check": "bun fmt --check && bun run lint && tsc --noEmit && bun run check:knip",
-    "check:knip": "knip",
-    "lint": "oxlint --deny-warnings",
+    "check": "bun fmt --no-script --check && bun run lint && tsc --noEmit && bun run check:knip",
+    "check:knip": "bun --bun knip",
+    "lint": "bun lint --no-script --threads=4 --deny-warnings",
     "test": "bun test",
     "bundle": "bunx --package bb-app@0.48.0 bb plugin build . && bun -e \"const f = 'dist/server.js.map'; await Bun.write(f, (await Bun.file(f).text()).replaceAll(process.cwd() + '/', '../../'))\""
   },
@@ -42,11 +42,10 @@
   "devDependencies": {
     "@get-bb/plugin-sdk": "0.6.49",
     "@interfere/landmines": "0.1.0",
-    "@types/bun": "1.3.13",
+    "@types/bun": "1.5.0",
     "cron-parser": "5.5.0",
     "hono": "4.11.9",
     "knip": "6.45.1",
-    "oxlint": "1.94.0",
     "typescript": "7.0.2"
   },
   "engines": {
@@ -64,5 +63,14 @@
       "skills"
     ]
   },
-  "packageManager": "bun@1.4.5"
+  "packageManager": "bun@1.5.0",
+  "packageExtensions": {
+    "@interfere/landmines": {
+      "peerDependenciesMeta": {
+        "oxlint": {
+          "optional": true
+        }
+      }
+    }
+  }
 }

@@ -239,8 +239,9 @@ describe("connectivity recovery", () => {
     ["stopped by the user", { status: "idle" as const }, "state-changed:idle"],
     ["waiting for approval", { hasPendingInteraction: true }, "pending-interaction"],
   ])("re-checks native state right before sending: %s meanwhile", async (_name, patch, reason) => {
-    let t: Awaited<ReturnType<typeof setup>>;
-    t = await setup({ onProbe: () => t.core.setThread("thr_e", patch) });
+    const t: Awaited<ReturnType<typeof setup>> = await setup({
+      onProbe: () => t.core.setThread("thr_e", patch),
+    });
     failedThread(t.core, "thr_e");
     const report = await t.scan();
     expect(t.retries()).toEqual([]);

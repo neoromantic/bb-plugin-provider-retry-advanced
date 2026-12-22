@@ -35,6 +35,9 @@ Use the project section's native commands for checks, offline tests and builds:
   callers that don't exist. Published interfaces change only as the release procedure allows.
 - No helpers or abstractions for logic with a single caller. More in the
   [code patterns standard](https://github.com/neoromantic/devkit/blob/main/docs/standards/code-patterns.md).
+- Where a `package.json` has a `mirrors` script, run `bun run mirrors` after committing a
+  TypeScript change: import each repeat it prints from its `source`, or keep the copy and say why
+  in the pull request ([Coherence](https://github.com/neoromantic/devkit/blob/main/docs/standards/coherence.md)).
 
 ### Definition of done
 
@@ -46,7 +49,7 @@ Use the project section's native commands for checks, offline tests and builds:
 - No new warnings, no commented-out code, no stray debug output.
 - JS and TS follow the [lint and format standard](https://github.com/neoromantic/devkit/blob/main/docs/standards/lint-format.md):
   no prose comments (rationale goes in the PR), tests beside their code, no mocks of the code
-  under test, no fixed sleeps or retries. Fix the code; exceptions go in `.oxlintrc.json`.
+  under test, no fixed sleeps or retries. Fix the code; exceptions go in `bunfig.toml`.
 - A test names the behaviour it protects and fails on a believable bug. Strengthen the test that
   owns a contract instead of adding another; delete tests that repeat one or restate the code.
   Tests run in parallel workers, each with its own temp dir, port, database and environment
@@ -73,7 +76,7 @@ Use the project section's native commands for checks, offline tests and builds:
 - `AGENTS.md` is the canonical instruction file. `CLAUDE.md` contains only `@AGENTS.md`.
 - Files marked "managed by devkit" (this block, `SECURITY.md`, `CONTRIBUTING.md`, the PR
   template, `.gitleaks.toml`, `.github/zizmor.yml`, `renovate.json`, `lefthook.yml`, the
-  CI stub, the `.oxlintrc.devkit*.jsonc` configs and the usage telemetry
+  CI stub, the `devkit:lint` block in `bunfig.toml` and the usage telemetry
   clients) are synced from devkit. Change them there, not here.
 
 <!-- /devkit:agents -->
@@ -84,11 +87,11 @@ A server-side BB plugin (TypeScript, Bun for tooling). BB loads `server.ts` thro
 `dist/server.js`; `dist/` is committed because BB's Git installs need the built artifact.
 
 - Install: `bun install --frozen-lockfile`
-- Format: `bun fmt`. Lint: `bun run lint` (oxlint with the landmines rules).
-- Check: `bun run check` (`bun fmt --check` and `lint`, then TypeScript 7, as upstream BB, then
+- Format: `bun fmt`. Lint: `bun run lint` (`bun lint` with the landmines rules).
+- Check: `bun run check` (the format check and `lint`, then TypeScript 7, as upstream BB, then
   `check:knip`: Knip finds unused files and dependencies and unlisted or unresolved imports;
   `knip.json` skips the built `dist/` and the `bb-app` CLI that `bundle` fetches with `bunx`).
-  `bun fmt` and oxlint skip the built `dist/`.
+  `bun fmt` and `bun lint` skip the built `dist/`.
 - Test: `bun test` (offline; `test/fake-core.ts` restates BB core's retry and dispatch-hook rules)
 - `test/setup.ts` replaces `better-sqlite3`, which Bun cannot load and the plugin never uses, for
   the SDK test host's import. It is the one module double, a documented exception: see "Test
@@ -98,7 +101,7 @@ A server-side BB plugin (TypeScript, Bun for tooling). BB loads `server.ts` thro
   not run BB.
 - `src/retry-policy.ts`, `src/retry-contract.ts`, `src/queued-retries.ts` and `src/diagnostics.ts`
   are unchanged from upstream BB. Keep them so; record any change in `NOTICE`. That is why
-  `.prettierignore` keeps `bun fmt` off them and `.oxlintrc.json` lets them keep upstream's return
+  `.prettierignore` keeps `bun fmt` off them and `bunfig.toml` lets them keep upstream's return
   types.
 - Never retry, send to or stop real threads from tests. Tests use the fake core only.
 
