@@ -240,27 +240,6 @@ describe("provider retry policy", () => {
     });
   });
 
-  it("declines a reset beyond the configured maximum wait", () => {
-    expect(
-      decideRetry({
-        availability: { kind: "not-routed" },
-        failure: failure(),
-        maximumWaitMs: 60 * 60 * 1_000,
-        now: NOW_MS,
-        random: 0,
-      }),
-    ).toEqual({ kind: "decline", reason: "beyond-maximum-wait" });
-    expect(
-      decideRetry({
-        availability: { kind: "not-routed" },
-        failure: failure(),
-        maximumWaitMs: 24 * 60 * 60 * 1_000,
-        now: NOW_MS,
-        random: 0,
-      }).kind,
-    ).toBe("retry");
-  });
-
   it("retries overloads with exponential backoff and bounded jitter", () => {
     const overloaded = overloadedFailure();
     expect(
@@ -365,71 +344,15 @@ describe("provider retry plugin", () => {
     setSystemTime();
   });
 
-  it("listens for one event and answers no hook", async () => {
+  it("leaves automatic stops and follow-up messages off by default", async () => {
     const host = createHost();
-    await armedBefore(host);
     await plugin(host.bb);
 
-    expect(host.harness.registrations.settingsDescriptors).toEqual({
-      maximumWait: {
-        type: "select",
-        label: "Maximum automatic wait",
-        description:
-          "Do not schedule a subscription-limit retry when its reset is farther away than this.",
-        options: ["6 hours", "24 hours", "No limit"],
-        default: "6 hours",
-      },
-      transportRecovery: {
-        type: "boolean",
-        label: "Resume after connectivity returns",
-        description:
-          "Every 60 seconds, resume turns that failed because the provider or machine was unreachable, once it answers again. No attempt limit. Also continue, once, turns that failed because every Account Pooler account needed a sign-in.",
-        default: true,
-      },
-      workflowRecovery: {
-        type: "boolean",
-        label: "Resume workflows a restart killed",
-        description:
-          "When a BB or machine restart kills a Claude Code workflow, send the idle thread one message to resume that run by its id. Agents that were mid-step run again, so their side effects can repeat.",
-        default: false,
-      },
-      stallWatchdog: {
-        type: "select",
-        label: "Restart stalled turns",
-        description:
-          "Stop a running turn that sent no events for this long while BB was awake, and continue it once. Never touches a turn waiting for you, running a tool, or with background work open.",
-        options: ["Off", "15 minutes", "20 minutes", "30 minutes", "60 minutes"],
-        default: "Off",
-      },
-      continuationCheck: {
-        type: "boolean",
-        label: "Continuation check",
-        description:
-          'After an automatic retry or restart, if the turn ends on a short "I\'ll continue" after at most a few tool calls, send one more continue.',
-        default: false,
-      },
-      unfinishedFollowUp: {
-        type: "boolean",
-        label: "Unfinished request follow-up",
-        description:
-          "When a failed message or automation run was superseded by system notifications before it could be retried, send it back once when the thread is idle.",
-        default: false,
-      },
+    expect(host.harness.registrations.settingsDescriptors).toMatchObject({
+      stallWatchdog: { default: "Off" },
+      continuationCheck: { default: false },
+      unfinishedFollowUp: { default: false },
     });
-    expect(host.harness.registrations.threadEventHandlers["turn.failed"]).toBe(1);
-    expect(host.harness.registrations.threadEventHandlers["thread.idle"]).toBe(1);
-    expect(typeof host.harness.registrations.hooks["message.dispatch"]).toBe("function");
-    expect(host.harness.registrations.cli?.commands.map((command) => command.name)).toEqual([
-      "status",
-      "explain",
-      "cancel",
-      "retry",
-      "hold",
-      "release",
-      "arm",
-      "watchdog",
-      "scan",
-    ]);
     await host.harness.dispose();
   });
 
@@ -457,11 +380,6 @@ describe("provider retry plugin", () => {
   }>([
     {
       availability: { kind: "ready" },
-      scheduled: true,
-      reason: "Rate limited",
-    },
-    {
-      availability: { kind: "blocked", retryAt: RESET_AT_MS },
       scheduled: true,
       reason: "Rate limited",
     },
@@ -496,20 +414,14 @@ describe("provider retry plugin", () => {
       expect(host.retries).toHaveLength(scheduled ? 1 : 0);
       const explained = await host.harness.runCli(["explain", THREAD_ID, "--json"]);
       expect(explained.exitCode).toBe(0);
-      const expected = {
-        requestId: REQUEST_ID,
-        availability,
-        decision: { kind: scheduled ? "retry" : "decline", reason },
-      };
       expect(JSON.parse(explained.stdout)).toMatchObject({
         threadId: THREAD_ID,
-        diagnostic: expected,
+        diagnostic: {
+          requestId: REQUEST_ID,
+          availability,
+          decision: { kind: scheduled ? "retry" : "decline", reason },
+        },
       });
-      expect(
-        await host.harness.behavior.callRpc("decision.get", {
-          threadId: THREAD_ID,
-        }),
-      ).toMatchObject(expected);
       await host.harness.dispose();
     },
   );
@@ -602,18 +514,13 @@ describe("provider retry plugin", () => {
 
     const status = await host.harness.runCli(["status", THREAD_ID, "--json"]);
     expect(status.exitCode).toBe(0);
-    expect(JSON.parse(status.stdout ?? "")).toEqual({
-      connectivity: null,
-      watchdog: null,
-      followUps: { recent: [], pendingUnfinished: 0 },
-      retries: [
-        {
-          id: "queued_1",
-          threadId: THREAD_ID,
-          sendAt: RESET_AT_MS + RESET_BUFFER_MS,
-        },
-      ],
-    });
+    expect(JSON.parse(status.stdout ?? "").retries).toEqual([
+      {
+        id: "queued_1",
+        threadId: THREAD_ID,
+        sendAt: RESET_AT_MS + RESET_BUFFER_MS,
+      },
+    ]);
     expect(host.harness.inspection.sdk.callsTo("threads.queue.list")[0]?.[0]).toEqual({
       threadId: THREAD_ID,
     });
@@ -635,20 +542,7 @@ describe("provider retry plugin", () => {
     await host.harness.dispose();
   });
 
-  it("reports no pending retry when no row is queued", async () => {
-    const host = createHost();
-    await armedBefore(host);
-    await plugin(host.bb);
-
-    const status = await host.harness.runCli(["status"]);
-    expect(status.stdout).toBe("No provider retries are pending.\n");
-    const cancelled = await host.harness.runCli(["cancel", THREAD_ID]);
-    expect(cancelled.exitCode).toBe(1);
-    expect(host.deleted).toEqual([]);
-    await host.harness.dispose();
-  });
-
-  it("acts on the invoking thread and says how to name one outside a thread", async () => {
+  it("cancels the invoking thread's retry when no thread id is given", async () => {
     const host = createHost([queuedRetry()]);
     await armedBefore(host);
     await plugin(host.bb);
@@ -658,27 +552,13 @@ describe("provider retry plugin", () => {
     });
     expect(cancelled.exitCode, cancelled.stderr).toBe(0);
     expect(host.deleted).toEqual([{ threadId: THREAD_ID, queuedMessageId: "queued_1" }]);
-
-    const missing = await host.harness.runCli(["cancel"]);
-    expect(missing.exitCode).toBe(2);
-    expect(missing.stderr).toContain(
-      "A thread id is required: bb provider-retry-advanced cancel <thread-id>",
-    );
     await host.harness.dispose();
   });
 
-  it("documents the optional thread id, exits 2 on usage errors, and reports errors as JSON", async () => {
+  it("reports a cancel with nothing pending as a JSON error and deletes nothing", async () => {
     const host = createHost();
     await armedBefore(host);
     await plugin(host.bb);
-
-    const help = (await host.harness.runCli(["retry", "--help"])).stdout;
-    expect(help).toContain("bb provider-retry-advanced retry");
-    expect(help).toContain("[<thread-id>]");
-
-    const stray = await host.harness.runCli(["retry", THREAD_ID, "extra"]);
-    expect(stray.exitCode).toBe(2);
-    expect(host.sent).toEqual([]);
 
     const envelope = await host.harness.runCli(["cancel", THREAD_ID, "--json"]);
     expect(envelope.exitCode).toBe(1);

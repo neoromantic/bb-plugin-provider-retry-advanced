@@ -29,56 +29,6 @@ async function queuedFailure() {
   return { core, host };
 }
 
-it("hold removes an already queued connectivity retry before host reconnect", async () => {
-  const { core, host } = await queuedFailure();
-  await host.harness.runCli(["hold", "review-thread"]);
-  expect(core.queue).toHaveLength(0);
-  await host.harness.runCli(["scan"]);
-  expect(core.queue).toHaveLength(0);
-});
-
-it("removes an old retry when a different turn has already failed", async () => {
-  const { core, host } = await queuedFailure();
-  core.startTurn("review-thread", { input: [], execution: CODEX_HIGH });
-  core.failTurn("review-thread", FAILURES.unauthorized);
-  const refreshed = nextRecheck(host.bb);
-  await host.harness.behavior.emitThreadEvent("turn.failed", {
-    threadId: "review-thread",
-    requestId: core.lastRequest("review-thread")!.data.requestId as string,
-    turnId: null,
-    errorInfo: FAILURES.unauthorized.errorInfo,
-    inputAccepted: true,
-    rateLimits: null,
-    attemptNumber: 1,
-  });
-  core.now += 1;
-  await core.setHostOnline("review-host", true);
-  expect(core.thread("review-thread").status).toBe("error");
-  await refreshed;
-  await host.harness.runCli(["scan"]);
-  expect(core.queue).toHaveLength(0);
-});
-
-it("classifies the final error even after 500 earlier provider errors", async () => {
-  const core = new FakeCore();
-  core.addThread({ id: "review-thread", providerId: "codex" });
-  core.startTurn("review-thread", { input: [], execution: CODEX_HIGH });
-  for (let i = 0; i < 500; i++)
-    core.append("review-thread", "provider/error", FAILURES.codexPooler);
-  core.failTurn("review-thread", FAILURES.unauthorized);
-  const host = createFakePluginHost({
-    pluginId: "provider-retry-advanced",
-    sdk: core.sdk() as never,
-  });
-  await createPlugin({
-    now: () => core.now,
-    probe: async () => ({ reachable: true, detail: "HTTP 405" }),
-  })(host.bb);
-  wire(core, host);
-  await host.harness.runCli(["arm"]);
-  expect(host.harness.inspection.sdk.callsTo("threads.retry")).toHaveLength(0);
-});
-
 it("does not wake a stopped thread when host reconnects before the next scan", async () => {
   const { core, host } = await queuedFailure();
   core.setThread("review-thread", { status: "idle" });

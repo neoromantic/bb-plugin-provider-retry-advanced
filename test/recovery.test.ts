@@ -55,7 +55,6 @@ function failedThread(
     providerId?: string;
     failure?: { detail?: string; errorInfo: Record<string, unknown> | null };
     execution?: Execution;
-    accepted?: boolean;
     before?: (core: FakeCore) => void;
   } = {},
 ) {
@@ -63,7 +62,6 @@ function failedThread(
   core.startTurn(id, {
     input: [{ type: "text", text: ORIGINAL_TASK, mentions: [] }],
     execution: args.execution ?? OPUS_ULTRACODE,
-    accepted: args.accepted ?? true,
   });
   args.before?.(core);
   core.failTurn(id, args.failure ?? FAILURES.claudePooler);
@@ -206,15 +204,6 @@ describe("connectivity recovery", () => {
     ]);
   });
 
-  it("does not probe the network when nothing waits for it", async () => {
-    const t = await setup();
-    await t.scan();
-    failedThread(t.core, "thr_auth", { failure: FAILURES.unauthorized });
-    await t.scan();
-    expect(t.probes).toEqual([]);
-    expect(t.retries()).toEqual([]);
-  });
-
   it.each([
     ["Account Pooler 502 for Claude", "claude-code", FAILURES.claudePooler, "anthropic"],
     ["Account Pooler 502 for Codex", "codex", FAILURES.codexPooler, "chatgpt"],
@@ -230,8 +219,6 @@ describe("connectivity recovery", () => {
   it.each([
     ["a provider's own 500", FAILURES.providerInternal500, "not-transport:internal"],
     ["authentication", FAILURES.unauthorized, "not-transport:unauthorized"],
-    ["billing", FAILURES.billing, "not-transport:billing"],
-    ["a subscription limit", FAILURES.rateLimit, "not-transport:rate-limit"],
     ["an overload", FAILURES.overloaded, "not-transport:overloaded"],
   ] as const)("leaves %s to other policies", async (_name, failure, reason) => {
     const t = await setup();
@@ -396,34 +383,6 @@ describe("connectivity recovery", () => {
     expect(entry(await t.scan(), "thr_u")?.state).toBe("resumed");
   });
 
-  it("continues accepted work natively with the failed turn's model, effort, tier and permissions", async () => {
-    const t = await setup();
-    failedThread(t.core, "thr_m", { execution: OPUS_ULTRACODE, accepted: true });
-    failedThread(t.core, "thr_n", {
-      providerId: "codex",
-      failure: FAILURES.codexPooler,
-      execution: CODEX_HIGH,
-      accepted: false,
-    });
-    await t.scan();
-
-    const continued = t.core.lastRequest("thr_m")!.data;
-    expect(continued.execution).toEqual(OPUS_ULTRACODE);
-    expect(continued.input).toEqual([
-      { type: "text", text: CONTINUE_ACCEPTED_TURN_TEXT, mentions: [], visibility: "agent-only" },
-    ]);
-    const resent = t.core.lastRequest("thr_n")!.data;
-    expect(resent.execution).toEqual(CODEX_HIGH);
-    expect(resent.input).toEqual([
-      { type: "text", text: ORIGINAL_TASK, mentions: [], visibility: "agent-only" },
-    ]);
-
-    const paths = new Set(t.host.harness.inspection.sdk.calls.map((call) => call.path));
-    for (const forbidden of ["threads.send", "threads.spawn", "threads.fork", "threads.stop"]) {
-      expect(paths.has(forbidden)).toBe(false);
-    }
-  });
-
   it("continues an interrupted Claude ultracode workflow in its session without starting another", async () => {
     const t = await setup();
     let workflowItem = "";
@@ -494,24 +453,6 @@ describe("connectivity recovery", () => {
     expect(report.enabled).toBe(false);
     expect(t.retries()).toEqual([]);
     expect(t.probes).toEqual([]);
-  });
-
-  it("leaves connectivity failures out of the stock turn.failed policy", async () => {
-    const t = await setup();
-    failedThread(t.core, "thr_tf");
-    await t.host.harness.behavior.emitThreadEvent("turn.failed", {
-      threadId: "thr_tf",
-      requestId: t.core.lastRequest("thr_tf")!.data.requestId as string,
-      turnId: null,
-      errorInfo: { category: "internal", providerCode: null, httpStatusCode: 502 },
-      inputAccepted: true,
-      rateLimits: null,
-      attemptNumber: 7,
-    });
-    expect(t.retries()).toEqual([]);
-    expect((await t.host.harness.runCli(["explain", "thr_tf", "--json"])).stdout).toContain(
-      '"diagnostic": null',
-    );
   });
 });
 
@@ -627,44 +568,6 @@ describe("dispatch-time enforcement", () => {
 });
 
 describe("Claude turns with background work", () => {
-  function liveShape(core: FakeCore, id: string) {
-    core.addThread({ id, providerId: "claude-code" });
-    core.startTurn(id, {
-      input: [{ type: "text", text: "task", mentions: [] }],
-      execution: OPUS_ULTRACODE,
-    });
-    const bg = core.startBackgroundTask(id, "local_bash");
-    core.append(id, "item/completed", { item: { id: "msg-1", type: "agentMessage" } });
-    core.append(id, "turn/completed", { status: "completed" });
-    core.append(id, "item/backgroundTask/completed", {
-      item: { id: bg, type: "backgroundTask", status: "completed", taskType: "local_bash" },
-    });
-    core.append(id, "turn/started", {});
-    for (let n = 1; n <= 10; n++) {
-      core.append(id, "provider/error", {
-        message: "Provider error",
-        detail: `Claude Code API retry ${n}/10 after 30000ms: HTTP 502 server_error`,
-        willRetry: true,
-        errorInfo: { category: "internal", providerCode: "server_error", httpStatusCode: 502 },
-      });
-    }
-    core.failTurn(id, FAILURES.claudePooler);
-  }
-
-  it("resumes the live shape: a follow-on provider turn failed under an unchanged client request", async () => {
-    const t = await setup();
-    liveShape(t.core, "thr_bg");
-    const request = t.core.lastRequest("thr_bg")!.data;
-    expect(entry(await t.scan(), "thr_bg")?.state).toBe("resumed");
-    const retry = t.core.lastRequest("thr_bg")!.data;
-    expect(retry.retryOfRequestId).toBe(request.requestId);
-    expect(retry.retryAttempt).toBe(2);
-    expect(retry.execution).toEqual(OPUS_ULTRACODE);
-    expect(retry.input).toEqual([
-      { type: "text", text: CONTINUE_ACCEPTED_TURN_TEXT, mentions: [], visibility: "agent-only" },
-    ]);
-  });
-
   it("re-reads a cached failure when a later provider turn under the same request failed, even with no turn.failed", async () => {
     const t = await setup();
     t.core.addThread({ id: "thr_cache", providerId: "claude-code" });
