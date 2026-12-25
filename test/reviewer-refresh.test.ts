@@ -55,9 +55,14 @@ it("a newer failure invalidates an older chain refresh already in flight", async
   core.hook = (context) => recovery.decideDispatch(context as never);
   expect((await core.runHook("review-refresh", [row])).action).toBe("wait");
   await capturedRequest;
-  core.startTurn("review-refresh", { input: [], execution: CODEX_HIGH });
+  const requestId = core.startTurn("review-refresh", { input: [], execution: CODEX_HIGH });
   core.failTurn("review-refresh", FAILURES.unauthorized);
-  recovery.noteFailure("review-refresh");
+  recovery.noteFailure({
+    threadId: "review-refresh",
+    requestId,
+    inputAccepted: true,
+    attemptNumber: 1,
+  });
   const refreshed = nextRecheck(host.bb);
   release();
   await refreshed;

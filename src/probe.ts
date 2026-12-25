@@ -11,6 +11,7 @@ import type { ProbeTargetId } from "./transport.js";
 export const PROBE_URLS: Record<ProbeTargetId, string> = {
   anthropic: "https://api.anthropic.com/v1/messages",
   chatgpt: "https://chatgpt.com/backend-api/codex/responses",
+  google: "https://cloudcode-pa.googleapis.com/",
 };
 
 export const PROBE_TIMEOUT_MS = 10_000;

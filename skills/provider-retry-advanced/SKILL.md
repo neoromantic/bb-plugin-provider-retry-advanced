@@ -21,7 +21,8 @@ restarted) is resumed once the path answers again:
 - A scan runs when the plugin loads and then 60 seconds after each scan ends. It reads the
   current failed threads, so failures from before installation are included.
 - Before a retry it sends one unauthenticated HEAD to the provider's API
-  (`api.anthropic.com` or `chatgpt.com`). An answer below 500 only shows the
+  (`api.anthropic.com` or `chatgpt.com`; `cloudcode-pa.googleapis.com` for an
+  Antigravity `thread/resume` timeout). An answer below 500 only shows the
   API edge is reachable, not account, quota or Account Pooler health. No
   token, model or usage call. With nothing waiting it makes no network request.
 - A fresh install only observes until `bb provider-retry-advanced arm`, so
@@ -45,7 +46,24 @@ restarted) is resumed once the path answers again:
   dispatch on hold, cancel of the interrupted turn, user stop, BB Workflows
   workers, or when someone wrote to the thread after the kill.
 - A lost machine is queued natively and dispatches when it reconnects.
-- Not resumed: other failures (auth, billing, quota, a provider's own 5xx,
+- A turn that never started because `thread/resume` timed out (core rejected
+  the same request with `provider_timeout` naming `thread/resume`, on Codex,
+  Claude Code or Antigravity; no
+  `turn/started` or accepted input) is retried once per chain, only when its
+  failure was seen live, and only after two on-time scans while awake
+  (scan reason `waiting-for-awake`; `resume-timeout-changed` when the turn
+  changed right before sending). This relies on BB 0.52.0's behaviour, not
+  on a plugin API contract.
+- A turn that failed because every enabled Account Pooler account needs a
+  sign-in is kept and continued once, at the first scan that finds an account
+  ready (`waiting-for-account (…)` until then). The state comes from the pool,
+  without a model call. The wait survives reloads and restarts, ends after 72
+  hours (`account-wait-expired`), and happens once per request, a person's own
+  retry included (`account-wait-used`). At most five threads continue per scan
+  (`waiting-for-next-scan`); an offline machine shows `waiting-for-machine`. A
+  retry already in BB's queue goes out without another account check. Someone has to sign the account in; do not send test
+  messages to find out whether it works.
+- Not resumed: other failures (other auth errors, billing, quota, a provider's own 5xx,
   overloads), stopped, archived or deleted threads, threads waiting for an
   approval, BB Workflows runs and workers (the workflow engine owns them),
   held threads, a failure whose retry row was cancelled, and a failure a later
@@ -95,7 +113,7 @@ bb provider-retry-advanced release <thread-id>           # undo hold and cancel
 bb provider-retry-advanced arm                           # once after install
 bb provider-retry-advanced scan [--json]                 # run the scan now
 bb provider-retry-advanced watchdog [--json]             # run the stalled-turn check now
-bb plugin config provider-retry-advanced set transportRecovery false   # turn recovery off
+bb plugin config provider-retry-advanced set transportRecovery false   # turn recovery and the sign-in wait off
 ```
 
 Inspect the failed turn before retrying manually; do not create a second

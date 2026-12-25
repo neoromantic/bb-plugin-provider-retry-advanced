@@ -383,7 +383,7 @@ describe("provider retry plugin", () => {
         type: "boolean",
         label: "Resume after connectivity returns",
         description:
-          "Every 60 seconds, resume turns that failed because the provider or machine was unreachable, once it answers again. No attempt limit.",
+          "Every 60 seconds, resume turns that failed because the provider or machine was unreachable, once it answers again. No attempt limit. Also continue, once, turns that failed because every Account Pooler account needed a sign-in.",
         default: true,
       },
       workflowRecovery: {

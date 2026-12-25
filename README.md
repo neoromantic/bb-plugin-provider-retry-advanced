@@ -17,27 +17,28 @@ send back a failed request that later notifications pushed aside.
 
 ## Install
 
-Needs BB 0.46.1 or later. Run one retry plugin, not both, so disable the bundled one first:
+Needs BB 0.52.0 or later. Run one retry plugin, not both, so disable the bundled one first:
 
 In BB, disable **Provider retry**, then open **Community Plugins → Provider retry advanced → Install**. Or run `bb plugin disable provider-retry` followed by `bb plugin install provider-retry-advanced`. For Git:
 
 ```sh
 bb plugin disable provider-retry
-bb plugin install git:https://github.com/neoromantic/bb-plugin-provider-retry-advanced.git@semver:^0.2.2 --yes
+bb plugin install git:https://github.com/neoromantic/bb-plugin-provider-retry-advanced.git@semver:^0.3.0 --yes
 ```
 
-Use 0.2.2 or later on BB 0.52.0 and later. BB 0.52.0 returns at most 100 thread events per
-request and rejects larger ones; earlier versions asked for 200, so workflow recovery and the
-stall and follow-up checks failed. 0.2.2 reads events in pages of 100.
+On an older BB, installing by name gives you 0.2.2, the last version for BB 0.46.1 to 0.51.0. For
+Git use `^0.2.2` there.
 
 ### Existing installations
 
-A Git source tracking `^0.1.0` stays on 0.1.x. BB 0.48.0 has no native command
-to replace a managed plugin's saved source or range: `update` uses the saved
-range, and another `install` is refused. Keep the current installation and
-configuration until a state-preserving source change is supported. Removing
-the plugin deletes its settings and holds. Local path installations can keep
-their existing path; changing source kind is not required for a path update.
+A Git install that tracks `^0.1.0` or `^0.2.x` does not move to 0.3.0 by itself. On BB 0.52.0 or
+later, change its range; settings, holds and the armed state are kept:
+
+```sh
+bb plugin update provider-retry-advanced --range '^0.3.0'
+```
+
+Do not remove the plugin to reinstall it: that deletes its settings and holds.
 
 ## Quickstart
 
@@ -57,7 +58,17 @@ From then on it checks when it loads and 60 seconds after each scan.
 - Resumes turns that failed for lost connectivity: `connection-failed`, `stream-disconnected`,
   Account Pooler "could not reach", socket timeouts and resets, a lost connection to the
   thread's machine, or a restart of its host daemon. A provider's own 5xx, auth, billing, quota
-  and overload errors do not count.
+  and overload errors do not count (next point: an Account Pooler sign-in).
+- Waits for a sign-in: when a turn fails because every enabled Account Pooler account needs to
+  be signed in again, the plugin keeps the turn, asks the pool for its account state every 60
+  seconds (no model call, nothing sent to the thread), and continues the turn once when an
+  account is ready. After one sign-in at most five threads continue per scan, not all at once.
+  The wait survives a plugin reload and a BB restart and ends after 72 hours; a hold, a cancel, a
+  newer turn or your own retry stops it.
+- Retries once a turn that never started because resuming the provider session
+  (`thread/resume`) timed out, for example when the Mac woke for a few seconds and slept again.
+  Only a failure seen live, only after two on-time scans while awake, at most once per chain;
+  see [how it works](docs/how-it-works.md).
 - Probes before it retries: one unauthenticated HEAD to the provider's API. An answer below 500
   only shows the API edge is reachable, not that your account or Account Pooler is healthy. No
   token, model or usage call; with nothing waiting it sends nothing.
@@ -81,7 +92,7 @@ From then on it checks when it loads and 60 seconds after each scan.
   or a newer message withdraws it.
 - Guards every automatic retry at dispatch: a hold, a cancel, a stop, or a newer failed turn
   withdraws it. Finds failures from before it was installed.
-- Keeps the bundled overload and subscription-limit retries unchanged.
+- Keeps the bundled overload and subscription-limit retries unchanged, apart from the sign-in wait above.
 - Stalled-turn watchdog (setting `stallWatchdog`, off by default): a running turn with no new
   events for the chosen time is stopped and continued once with an agent-only message, with the turn's
   model, effort, tier and permission mode. Quiet time counts only while BB is awake, so a
@@ -99,16 +110,17 @@ From then on it checks when it loads and 60 seconds after each scan.
 - Automation turns are covered like any other turn: they run in ordinary threads, so both the
   retries and the follow-ups apply.
 
-|                                                                                                | Provider retry (bundled)               | Provider retry advanced                 |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------- |
-| Provider overload                                                                              | retried, delay doubles, max 4          | same, unchanged                         |
-| Subscription-window limit                                                                      | retried after the reset, `maximumWait` | same, unchanged                         |
-| Connection failed, stream disconnected, Account Pooler "could not reach", socket timeout/reset | not retried                            | resumed once the provider answers again |
-| Connection to the thread's machine lost, or its host daemon restarted                          | not retried                            | queued until the machine reconnects     |
-| Claude Code workflow killed by a BB or host daemon restart                                     | not resumed                            | one message to resume the run           |
-| Failures from before the plugin loaded                                                         | no                                     | yes, found by the first scan            |
-| Attempt limit for connectivity failures                                                        | –                                      | none                                    |
-| Backoff for connectivity failures                                                              | –                                      | none, fixed 60 s scan                   |
+|                                                                                                | Provider retry (bundled)               | Provider retry advanced                              |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------- | ---------------------------------------------------- |
+| Provider overload                                                                              | retried, delay doubles, max 4          | same, unchanged                                      |
+| Subscription-window limit                                                                      | retried after the reset, `maximumWait` | same, unchanged                                      |
+| Connection failed, stream disconnected, Account Pooler "could not reach", socket timeout/reset | not retried                            | resumed once the provider answers again              |
+| Every Account Pooler account needs a sign-in                                                   | not retried                            | continued once after a sign-in, waits up to 72 hours |
+| Connection to the thread's machine lost, or its host daemon restarted                          | not retried                            | queued until the machine reconnects                  |
+| Claude Code workflow killed by a BB or host daemon restart                                     | not resumed                            | one message to resume the run                        |
+| Failures from before the plugin loaded                                                         | no                                     | yes, found by the first scan                         |
+| Attempt limit for connectivity failures                                                        | –                                      | none                                                 |
+| Backoff for connectivity failures                                                              | –                                      | none, fixed 60 s scan                                |
 
 ## Usage
 
@@ -124,8 +136,9 @@ bb provider-retry-advanced scan [--json]                 # run the scan now
 bb provider-retry-advanced watchdog [--json]             # run the stalled-turn check now
 ```
 
-`explain` shows reasons such as `waiting-for-connectivity (anthropic: ETIMEDOUT)` or
-`Stalled turn restarted`. `status` lists stalled turns and recent follow-ups; every action is also
+`explain` shows reasons such as `waiting-for-connectivity (anthropic: ETIMEDOUT)`,
+`waiting-for-account (authentication)`, `waiting-for-machine (<name>)`, `account-wait-expired (no signed-in account for 72 hours)`
+or `Stalled turn restarted`. `status` lists stalled turns and recent follow-ups; every action is also
 logged (`bb plugin logs provider-retry-advanced`). A hold also withdraws the thread's queued
 retries from this plugin and blocks overload and limit retries, restarts and follow-ups.
 Whoever pauses a thread outside BB's own stop is responsible for holding it and releasing it.
@@ -136,7 +149,7 @@ in BB, so it does not prevent recovery; hold or cancel it instead.
 Settings:
 
 ```sh
-bb plugin config provider-retry-advanced set transportRecovery false  # stop connectivity recovery
+bb plugin config provider-retry-advanced set transportRecovery false  # stop connectivity recovery and the sign-in wait
 bb plugin config provider-retry-advanced set maximumWait "24 hours"   # bundled setting
 # Off by default; each turns on separately:
 bb plugin config provider-retry-advanced set workflowRecovery true      # resume workflows a restart killed
@@ -167,6 +180,12 @@ How the checks work, what is not resumed, compatibility and tests:
   tool results are kept, but no plugin can guarantee exactly-once side effects.
 - The checks before a retry are separate steps, not one transaction. A hold or stop that arrives
   after an attempt was let through does not undo it; stop that turn like any other.
+- The sign-in wait covers only failures the plugin saw live, and only once per request: if the
+  continued turn, or your own retry of it, finds the pool signed out again, it stays failed
+  (`account-wait-used`). The pool can still lose its account between the last check and the
+  provider call, or the 72 hours can pass while the retry sits in BB's queue; the retry still goes
+  out, and without an account the turn fails once more and a person has to continue it. It trusts
+  the pool's state, so an account that was re-enabled without a new sign-in also counts as ready.
 - The probe runs from the BB server. For a remote machine it approximates the machine's path.
 - Stopping a stalled child thread tells its parent that the child was interrupted (if the
   parent gets notifications); the child is already running again when the parent looks.

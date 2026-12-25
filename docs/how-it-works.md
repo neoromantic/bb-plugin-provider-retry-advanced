@@ -15,12 +15,39 @@
    unclassified error says the path was unreachable (Account Pooler "could not
    reach", `ETIMEDOUT`, `ECONNRESET`, `fetch failed`, "Connection error", ...).
    A provider's own 500, auth, billing, quota and overload errors do not
-   count. A turn interrupted because the server lost the thread's machine
+   count; a signed-out Account Pooler has its own wait, described below. A turn interrupted because the server lost the thread's machine
    counts too: `host-connection-lost`, or `host-daemon-restarted` (the
    machine came back with a new daemon, for example after a BB update).
+   One more case is narrower. A turn that never started because BB's request
+   to resume the provider session (`thread/resume`) timed out also counts.
+   This happens when the Mac wakes for a few seconds, BB sends a turn, and the
+   Mac sleeps again. The plugin API does not say which request timed out; the
+   distinction rests on BB 0.52.0's implementation, not on a documented
+   contract. There, a timed-out `turn/start` is never rejected with
+   `provider_timeout` (it is reported as `turn_start_unconfirmed`), so an
+   acknowledgement lost after `turn/start` does not count, and core re-sends
+   the input the provider never received. BB 0.51.0 and
+   older never report `provider_timeout`: the same timeout looks like any other
+   failed command there. That is why the plugin needs BB 0.52.0.
+   Every condition must hold, read fresh at each scan and again right before
+   sending:
+   - core rejected the same request with reason `provider_timeout` and the
+     message `JSON-RPC request timed out: thread/resume`;
+   - the request ended with BB stopping it (`provider-turn-idle`) or with that
+     rejection alone; a completed turn or a manual stop never counts;
+   - no `turn/started` and no `turn/input/accepted` came after the request;
+   - the failure was a first attempt the plugin saw live (`turn.failed`,
+     input not accepted), never one from before the plugin loaded;
+   - the chain has not had this retry yet (at most one);
+   - two scans in a row ran on time while awake. A late scan (more than 90 s
+     after the previous one ended) or a scan that itself took more than 30 s,
+     for example because the machine slept during the probe, means the
+     machine slept and starts the count again. So a short wake never sends
+     it, and an Automations retry or a newer message supersedes it first.
 3. For the providers those turns need it sends one HEAD request to
    `https://api.anthropic.com/v1/messages` or
-   `https://chatgpt.com/backend-api/codex/responses`, without credentials.
+   `https://chatgpt.com/backend-api/codex/responses` (for an Antigravity
+   `thread/resume` timeout, `https://cloudcode-pa.googleapis.com/`), without credentials.
    Any answer below 500 means the provider's API edge is reachable from this
    server. That is all it shows: it is not a check of your account, quota or
    Account Pooler health, and it is not a model, token or usage call.
@@ -36,6 +63,47 @@
    connectivity is resumed again; there is no exhausted state.
 
 A failed probe is not a retry.
+
+## Waiting for an Account Pooler sign-in
+
+When every enabled pool account needs a new sign-in, Account Pooler answers
+the turn with "No Account Pooler account is currently eligible" (HTTP 429).
+Its availability RPC then says `unavailable (authentication)`: a credential
+was refused, not that the network was down.
+
+1. On that failure, seen live, the plugin stores a wait for the turn instead
+   of dropping it. Other `unavailable` reasons are declined as before.
+2. Each scan asks the pool for the account state of that turn
+   (`provider-retry.v1.availability`). This reads the pool's own state: no
+   model or token call, and nothing is sent to the thread. Until an account
+   is ready the turn shows `waiting-for-account (…)` with the pool's answer:
+   `authentication`, `source-unavailable` while the pool is loading, or the
+   time a limit resets.
+3. Once an account is ready the plugin asks core to retry the turn, as for
+   connectivity. The time limit, the machine and the pool are checked last,
+   right before that call. For an offline machine nothing is queued: the turn
+   shows `waiting-for-machine (…)` until it reconnects. A scan continues at most five threads; the others show
+   `waiting-for-next-scan`. BB's own `concurrency-limit` can hold back more.
+4. The wait belongs to that one failed request and is never marked or closed.
+   A sent retry is a newer request, so the wait no longer applies and nothing
+   is sent twice; if nothing was sent (core refused, a read failed, BB
+   stopped), the next scan tries again. If the retry, the plugin's or yours,
+   finds the pool signed out again, the turn stays failed with
+   `account-wait-used`.
+5. If the continued turn then loses the network, it is an ordinary
+   connectivity failure and is resumed as such.
+6. After 72 hours, counted from the first sign-in failure and including
+   sleep, the turn stays failed with `account-wait-expired`.
+
+If core queues the retry (a limiter is full), it stays there, is not queued
+again and takes no place in later batches. The account and the time limit are
+not checked again when it leaves the queue: if every account is signed out by
+then, the turn fails once more and stays failed with `account-wait-used`.
+
+A newer turn in the thread, a cancel or a hold stops it, at the scan and
+again at dispatch; a release lets a held wait go on. The wait is stored in
+the plugin's data, so it survives a reload and a BB restart. It is part of
+`transportRecovery`.
 
 ## When a retry is checked
 
@@ -65,7 +133,7 @@ you stop it like any other. A user's explicit Send-now on a queued row skips
 the hook, as BB designs it. For connectivity recovery nothing
 is stored except the explain diagnostics, holds and cancels; the failed turn
 itself is the source of truth, so a restart or reinstall picks up where it
-was. Workflows noticed running are stored as described below.
+was. Sign-in waits (above) and workflows noticed running (below) are stored.
 
 ## What is not resumed
 
@@ -80,12 +148,17 @@ was. Workflows noticed running are stored as described below.
 workflows`): the workflow engine retries, replays and retires its own
   workers, and resuming a run is its decision. Only Claude Code's own
   in-session workflows (below) are continued.
-- Providers other than Codex and Claude Code (no known probe target).
+- Providers other than Codex and Claude Code (no known probe target). The one
+  exception is a `thread/resume` timeout, which also covers Antigravity
+  (`antigravity-plus`).
+- A turn whose `thread/resume` timed out, when the failure came before the
+  plugin loaded, was itself a retry, or already had its one retry.
 
 When a thread this plugin queued a retry for moves on (you stop it or send
 something new), the hook blocks that row at its next drain and the plugin
 deletes it. It never deletes rows it did not create; it recognises its own by
-their reason (`Connectivity restored`, `Provider overloaded`, `Rate limited`).
+their reason (`Connectivity restored`, `Account signed in`, `Provider overloaded`,
+`Rate limited`).
 
 ## Claude Code background work and ultracode workflows (supported)
 
@@ -176,7 +249,7 @@ died (no evidence that it is dead, so nothing is sent).
 
 ## Compatibility
 
-- BB 0.46.1 or later, plugin SDK 0.6.49. Runs on the BB server.
+- BB 0.52.0 or later, plugin SDK 0.6.49 or later (BB 0.52.0 ships 0.6.255). Runs on the BB server.
 - Uses public plugin SDK calls only: `threads.list`, `threads.send`,
   `threads.get`, `threads.events.list`, `threads.interactions.list`,
   `threads.queue.list`, `threads.queuedMessages.delete/send`,
@@ -197,8 +270,9 @@ bun run bundle   # official bb-app 0.48.0; build SDK 0.6.94
 ```
 
 The package checks against SDK 0.6.49; the build uses BB 0.48.0's pinned
-esbuild 0.28.1 and emits SDK 0.6.94 metadata. The declared BB minimum remains
-0.46.1; build metadata alone does not prove that minimum's managed install.
+esbuild 0.28.1 and emits SDK 0.6.94 metadata. The declared BB minimum
+is 0.52.0, the first stable version that reports `provider_timeout`; nothing in
+the plugin needs a newer SDK than 0.6.49.
 
 `test/review-cases.test.ts` keeps the independent review's failing cases.
 

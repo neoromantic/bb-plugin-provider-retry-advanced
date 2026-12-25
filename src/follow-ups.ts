@@ -7,8 +7,8 @@ import {
   listEvents,
   NUDGE_TEXT,
   countToolItems,
+  findRequest,
   openBackgroundWork,
-  parseRequest,
   runningChildren,
   requestsAfter,
   sendAgentOnly,
@@ -49,7 +49,7 @@ export interface FollowUpEntry {
 }
 
 interface UnfinishedRecord {
-  requestId: string;
+  lastFailedRequestId: string;
   originalRequestId: string;
   requestSeq: number;
   failedAt: number;
@@ -72,6 +72,7 @@ export interface FollowUpOptions {
   unfinishedFollowUp: () => boolean;
   isArmed: () => boolean;
   isHeld: (threadId: string) => boolean;
+  isStopped: (threadId: string, chain: string, lastFailedRequestId: string) => boolean;
   now: () => number;
 }
 
@@ -142,6 +143,10 @@ export function createFollowUps(bb: BbPluginApi, options: FollowUpOptions) {
 
   async function followUpUnfinished(thread: IdleThread, record: UnfinishedRecord) {
     const threadId = thread.id;
+    if (options.isStopped(threadId, record.originalRequestId, record.lastFailedRequestId)) {
+      await drop(threadId, "cancelled-or-signed-out");
+      return false;
+    }
     if (options.now() - record.failedAt > UNFINISHED_TTL_MS) {
       await drop(threadId, "expired");
       return false;
@@ -204,10 +209,10 @@ export function createFollowUps(bb: BbPluginApi, options: FollowUpOptions) {
       threadId,
       kind: "unfinished",
       action: "sent",
-      reason: `request ${record.requestId} was superseded by system notifications`,
+      reason: `request ${record.originalRequestId} was superseded by system notifications`,
     });
     bb.log.info(
-      `Unfinished request: ${record.requestId} on ${threadId} failed and was superseded by system notifications; sent it back once.`,
+      `Unfinished request: ${record.originalRequestId} on ${threadId} failed and was superseded by system notifications; sent it back once.`,
     );
     return true;
   }
@@ -261,25 +266,23 @@ export function createFollowUps(bb: BbPluginApi, options: FollowUpOptions) {
     },
     async noteFailure(event) {
       if (!options.unfinishedFollowUp()) return;
-      const recentRequests = await listEvents(bb, {
-        threadId: event.threadId,
-        types: ["client/turn/requested"],
-        order: "desc",
-        limit: 10,
-      });
-      const found = recentRequests.map(parseRequest).find((r) => r.requestId === event.requestId);
-      if (found === undefined) return;
-      const request = found;
+      const known = unfinished.get(event.threadId);
+      if (known !== undefined) {
+        known.lastFailedRequestId = event.requestId;
+        await bb.storage.kv.set(`unfinished:${event.threadId}`, known);
+      }
+      const request = await findRequest(bb, event.threadId, event.requestId);
       if (
+        request === undefined ||
         request.retryOfRequestId !== null ||
         request.initiator === "system" ||
         isOwnMessage(request)
       )
         return;
-      if (unfinished.get(event.threadId)?.originalRequestId === request.requestId) return;
+      if (known?.originalRequestId === request.requestId) return;
       if (!(await retryableFailure(event, request))) return;
       const record: UnfinishedRecord = {
-        requestId: request.requestId,
+        lastFailedRequestId: request.requestId,
         originalRequestId: request.requestId,
         requestSeq: request.seq,
         failedAt: request.createdAt || options.now(),
