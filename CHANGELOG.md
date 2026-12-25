@@ -4,8 +4,8 @@
 
 - **Needs BB 0.52.0 or later** (was 0.46.1). The new `thread/resume` retry relies on BB saying
   `provider_timeout` when a request timed out before the turn started. BB 0.52.0 is the first stable
-  version that does; 0.51.0 and older report such a timeout as a generic failure. On an older BB the
-  catalog keeps offering 0.2.2. A Git range of `^0.2.x` does not reach 0.3.0: run
+  version that does; 0.51.0 and older report such a timeout as a generic failure. On an older BB
+  stay on 0.2.2; a new install there works from Git with `^0.2.2`, not by name. A Git range of `^0.2.x` does not reach 0.3.0: run
   `bb plugin update provider-retry-advanced --range '^0.3.0'`.
 - `unfinishedFollowUp` no longer sends back a turn that was cancelled, or whose last failure was a
   refused Account Pooler sign-in, after a system notification.

@@ -26,8 +26,10 @@ bb plugin disable provider-retry
 bb plugin install git:https://github.com/neoromantic/bb-plugin-provider-retry-advanced.git@semver:^0.3.0 --yes
 ```
 
-On an older BB, installing by name gives you 0.2.2, the last version for BB 0.46.1 to 0.51.0. For
-Git use `^0.2.2` there.
+On BB 0.46.1 to 0.51.0 use 0.2.2, and install it from Git with `^0.2.2` in the command above.
+Installing by name fails there with "the git source changed after confirmation": BB offers the newest
+release for confirmation, then picks the newest one it can run. An installed 0.2.2 keeps working and
+`bb plugin outdated` shows 0.3.0 as blocked.
 
 ### Existing installations
 
@@ -38,7 +40,7 @@ later, change its range; settings, holds and the armed state are kept:
 bb plugin update provider-retry-advanced --range '^0.3.0'
 ```
 
-Do not remove the plugin to reinstall it: that deletes its settings and holds.
+Do not remove the plugin to reinstall it: that resets its settings. The armed state and holds stay.
 
 ## Quickstart
 
@@ -163,7 +165,7 @@ Roll back to the bundled plugin:
 ```sh
 bb plugin disable provider-retry-advanced
 bb plugin enable provider-retry
-bb plugin remove provider-retry-advanced   # also deletes its settings and holds
+bb plugin remove provider-retry-advanced   # also deletes its settings; holds and the armed state stay
 ```
 
 Retries already queued stay in the thread's queue as ordinary rows; cancel them on the queue card
