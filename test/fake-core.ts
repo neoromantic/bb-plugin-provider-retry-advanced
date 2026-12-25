@@ -795,6 +795,10 @@ export const FAILURES = {
     detail: "API Error: 401 authentication_error: invalid x-api-key",
     errorInfo: { category: "unauthorized", providerCode: null, httpStatusCode: 401 },
   },
+  billing: {
+    detail: "Credit balance is too low",
+    errorInfo: { category: "billing", providerCode: null, httpStatusCode: 400 },
+  },
   rateLimit: {
     detail: "usage limit reached",
     errorInfo: { category: "rate-limit", providerCode: "usage_limit_reached", httpStatusCode: 429 },
