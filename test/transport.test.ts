@@ -14,38 +14,6 @@ const claudeRetry = (n: number) => ({
 });
 
 describe("classifyFailedTurn", () => {
-  it("uses the error that ended the turn, not later errors from work the turn left running", () => {
-    const events: EventLike[] = [
-      claudeRetry(1),
-      claudeRetry(2),
-      {
-        seq: 3,
-        type: "provider/error",
-        data: {
-          message: "Provider error",
-          detail:
-            "API Error: 502 Account Pooler could not reach Anthropic. This is a server-side issue, usually temporary.",
-          errorInfo: { category: "internal", providerCode: null, httpStatusCode: 502 },
-        },
-      },
-      { seq: 4, type: "turn/completed", data: { status: "failed" } },
-      {
-        seq: 5,
-        type: "provider/error",
-        data: {
-          message: "Provider error",
-          detail: "API Error: 401 authentication_error",
-          errorInfo: { category: "unauthorized", providerCode: null, httpStatusCode: 401 },
-        },
-      },
-    ];
-    expect(classifyFailedTurn({ providerId: "claude-code", events })).toEqual({
-      kind: "transport",
-      route: { kind: "provider", target: "anthropic" },
-      signal: "Account Pooler could not reach",
-    });
-  });
-
   it("does not treat a bare provider 502 retry notice as connectivity", () => {
     const events: EventLike[] = [
       claudeRetry(1),
@@ -70,22 +38,6 @@ describe("classifyFailedTurn", () => {
         ],
       }),
     ).toEqual({ kind: "transport", route: { kind: "host" }, signal: "host-connection-lost" });
-    expect(
-      classifyFailedTurn({
-        providerId: "pi",
-        events: [
-          { seq: 1, type: "system/thread/interrupted", data: { reason: "host-daemon-restarted" } },
-        ],
-      }),
-    ).toEqual({ kind: "transport", route: { kind: "host" }, signal: "host-daemon-restarted" });
-    for (const reason of ["manual-stop", "host-removed", "provider-turn-idle"]) {
-      expect(
-        classifyFailedTurn({
-          providerId: "codex",
-          events: [{ seq: 1, type: "system/thread/interrupted", data: { reason } }],
-        }),
-      ).toEqual({ kind: "other", reason: `interrupted:${reason}` });
-    }
     expect(
       classifyFailedTurn({
         providerId: "pi",

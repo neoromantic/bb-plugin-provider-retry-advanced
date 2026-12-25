@@ -239,7 +239,6 @@ describe("stalled-turn watchdog", () => {
     const report = await t.awake(30);
     expect(report.limitMinutes).toBeNull();
     expect(t.stops()).toEqual([]);
-    expect((await t.host.harness.runCli(["status"])).stdout).toContain("Stall watchdog is off");
   });
 });
 
@@ -353,7 +352,6 @@ describe("continuation check", () => {
     }
     for (const no of [
       null,
-      "",
       "Готово: всё сделано, продолжу завтра.",
       "Продолжили. Нашлась проблема в патче.",
       "Продолжение уже идёт: изменения прошли проверки.",

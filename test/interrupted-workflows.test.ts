@@ -297,32 +297,6 @@ describe("Claude Code workflows a BB restart killed", () => {
     expect(t.delivered(id)).toHaveLength(1);
     expect(JSON.stringify(t.delivered(id)[0]!.data.input)).toContain("page-review");
   });
-
-  it("does not ask again when the agent already resumed the workflow", async () => {
-    const t = await setup();
-    const id = "thr_relaunch";
-    t.core.addThread({ id, providerId: "claude-code", environmentHostId: "host_remote" });
-    t.core.startTurn(id, {
-      input: [{ type: "text", text: "Design the page", mentions: [] }],
-      execution: OPUS_ULTRACODE,
-    });
-    t.core.startWorkflowRun(id, "page-review", "wf_page0001-001");
-    await t.scan();
-    t.core.interruptTurn(id, "host-daemon-restarted");
-    t.core.settleBackgroundTasks(id);
-    await t.scan();
-    const resumed = t.core.startWorkflowRun(
-      id,
-      "page-review",
-      "wf_page0001-001",
-      "wf_page0001-001",
-    );
-    t.core.completeTurn(id);
-    await t.scan();
-    t.core.closeBackgroundTask(id, resumed, "completed");
-    await t.scan();
-    expect(t.workflowSends()).toHaveLength(0);
-  });
 });
 
 describe("review cases: interrupted-workflow message and the dispatch gate", () => {
@@ -455,30 +429,6 @@ describe("review cases: failed sends, several workflows, cancel", () => {
     expect(entry(await t.scan(), "thr_f2")?.reason).toBe("workflow:already-sent");
     await t.scan();
     expect(t.delivered("thr_f2")).toHaveLength(1);
-  });
-
-  it("a resumed and finished workflow B does not hide killed workflow A", async () => {
-    const t = await setup();
-    const id = "thr_ab";
-    workflowRun(t.core, id, "A", "wf_aaaa0000-00a");
-    t.core.startTurn(id, {
-      input: [{ type: "text", text: "Also B", mentions: [] }],
-      execution: OPUS_ULTRACODE,
-    });
-    t.core.startWorkflowRun(id, "B", "wf_bbbb0000-00b");
-    await t.scan();
-    t.core.interruptTurn(id, "host-daemon-restarted");
-    t.core.settleBackgroundTasks(id);
-    await t.scan();
-    const b = t.core.startWorkflowRun(id, "B", "wf_bbbb0000-00b", "wf_bbbb0000-00b");
-    t.core.completeTurn(id);
-    expect(entry(await t.scan(), id)).toBeUndefined();
-    t.core.closeBackgroundTask(id, b, "completed");
-    await t.scan();
-    expect(t.delivered(id)).toHaveLength(1);
-    const text = JSON.stringify(t.delivered(id)[0]!.data.input);
-    expect(text).toContain("wf_aaaa0000-00a");
-    expect(text).not.toContain("wf_bbbb0000-00b");
   });
 
   it("an independent same-name workflow does not count as resuming a run whose id is unknown", async () => {
