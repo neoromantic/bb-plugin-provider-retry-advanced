@@ -8,7 +8,7 @@
  */
 export type TransportRoute = { kind: "provider"; target: ProbeTargetId } | { kind: "host" };
 
-export type ProbeTargetId = "anthropic" | "chatgpt";
+export type ProbeTargetId = "anthropic" | "chatgpt" | "google";
 
 export type FailureClass =
   { kind: "transport"; route: TransportRoute; signal: string } | { kind: "other"; reason: string };
@@ -27,6 +27,14 @@ const PROVIDER_TARGETS: Record<string, ProbeTargetId> = {
 
 export function probeTargetForProvider(providerId: string) {
   return PROVIDER_TARGETS[providerId] ?? null;
+}
+
+/**
+ * Where a turn that never started because `thread/resume` timed out probes.
+ * That case needs no provider error wording, so it also covers Antigravity.
+ */
+export function resumeProbeTargetForProvider(providerId: string) {
+  return providerId === "antigravity-plus" ? "google" : probeTargetForProvider(providerId);
 }
 
 const TRANSPORT_CATEGORIES = new Set<string>(["connection-failed", "stream-disconnected"]);

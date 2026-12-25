@@ -112,6 +112,54 @@ describe("connectivity recovery", () => {
     expect(t.retries()).toHaveLength(8);
   });
 
+  it.each([
+    ["claude-code", "provider_timeout", "thread/resume", "anthropic"],
+    ["antigravity-plus", "provider_timeout", "thread/resume", "google"],
+    ["antigravity-plus", "auth_required", "thread/resume", null],
+    ["antigravity-plus", "provider_timeout", "thread/start", null],
+  ])(
+    "retries a never-started %s turn only after a resume timeout (%s, %s)",
+    async (providerId, reason, method, target) => {
+      const t = await setup();
+      t.core.addThread({ id: "thr_resume", providerId });
+      const { requestId } = t.core.append("thr_resume", "client/turn/requested", {
+        requestId: "creq_resume",
+        initiator: "user",
+        input: [{ type: "text", text: ORIGINAL_TASK, mentions: [] }],
+        execution: OPUS_ULTRACODE,
+      }).data as { requestId: string };
+      t.core.interruptTurn("thr_resume", "provider-turn-idle");
+      t.core.append("thr_resume", "client/turn/rejected", {
+        requestId,
+        reason,
+        message: `JSON-RPC request timed out: ${method}`,
+      });
+      const { errors } = await t.host.harness.behavior.emitThreadEvent("turn.failed", {
+        threadId: "thr_resume",
+        requestId,
+        inputAccepted: false,
+        attemptNumber: 1,
+      } as never);
+      expect(errors).toEqual([]);
+
+      const states: Array<string | undefined> = [];
+      for (let i = 0; i < 4; i++) {
+        states.push(entry(await t.scan(), "thr_resume")?.state);
+        t.core.now += SCAN_INTERVAL_MS;
+      }
+      if (target === null) {
+        expect(states).toEqual(["skipped", "skipped", "skipped", "skipped"]);
+        expect(t.retries()).toHaveLength(0);
+        return;
+      }
+      expect(states).toEqual(["waiting", "waiting", "resumed", undefined]);
+      expect(t.retries()).toEqual([
+        [{ threadId: "thr_resume", turnRequestId: requestId, reason: "Connectivity restored" }],
+      ]);
+      expect(t.probes).toEqual([target]);
+    },
+  );
+
   it("keeps a fixed 60 second cadence whatever the scans find", async () => {
     const waits: number[] = [];
     const controller = new AbortController();
@@ -561,5 +609,288 @@ describe("Claude turns with background work", () => {
     t.core.append("thr_own", "turn/completed", { status: "failed" });
     t.core.setThread("thr_own", { status: "error" });
     expect(entry(await t.scan(), "thr_own")?.reason).toBe("no-provider-error");
+  });
+});
+
+describe("a turn whose thread/resume timed out before turn/start", () => {
+  const RESUME_TIMEOUT = "JSON-RPC request timed out: thread/resume";
+  const SLEEP_MS = 15 * 60_000;
+
+  function resumeTimedOut(
+    t: Awaited<ReturnType<typeof setup>>,
+    id: string,
+    args: {
+      providerId?: string;
+      order?: "interrupted-first" | "rejected-first" | "rejected-after-failure";
+      rejected?: { requestId?: string; reason?: string; message?: string } | null;
+      after?: Array<"turn/started" | "turn/input/accepted">;
+      retryOf?: { requestId: string; attempt: number };
+    } = {},
+  ) {
+    if (!t.core.threads.has(id)) t.core.addThread({ id, providerId: args.providerId ?? "codex" });
+    const requestId = `creq_${id}_${args.retryOf?.attempt ?? 1}`;
+    t.core.append(id, "client/turn/requested", {
+      requestId,
+      initiator: args.retryOf === undefined ? "user" : "system",
+      input: [{ type: "text", text: ORIGINAL_TASK, mentions: [] }],
+      execution: CODEX_HIGH,
+      ...(args.retryOf === undefined
+        ? {}
+        : { retryOfRequestId: args.retryOf.requestId, retryAttempt: args.retryOf.attempt }),
+    });
+    for (const type of args.after ?? []) {
+      t.core.append(id, type, type === "turn/input/accepted" ? { clientRequestId: requestId } : {});
+    }
+    const interrupted = () =>
+      t.core.append(id, "system/thread/interrupted", { reason: "provider-turn-idle" });
+    const rejected = () => {
+      if (args.rejected === null) return;
+      t.core.append(id, "client/turn/rejected", {
+        requestId: args.rejected?.requestId ?? requestId,
+        reason: args.rejected?.reason ?? "provider_timeout",
+        message: args.rejected?.message ?? RESUME_TIMEOUT,
+      });
+    };
+    if (args.order === "rejected-first") rejected();
+    else {
+      interrupted();
+      if (args.order !== "rejected-after-failure") rejected();
+    }
+    t.core.setThread(id, { status: "error" });
+    return { requestId, rejected };
+  }
+
+  async function failed(
+    t: Awaited<ReturnType<typeof setup>>,
+    threadId: string,
+    requestId: string,
+    overrides: { inputAccepted?: boolean; attemptNumber?: number } = {},
+  ) {
+    await t.host.harness.behavior.emitThreadEvent("turn.failed", {
+      threadId,
+      requestId,
+      turnId: null,
+      errorInfo: { category: "connection-failed", providerCode: null, httpStatusCode: null },
+      inputAccepted: overrides.inputAccepted ?? false,
+      rateLimits: null,
+      attemptNumber: overrides.attemptNumber ?? 1,
+    });
+  }
+
+  async function wake(t: Awaited<ReturnType<typeof setup>>) {
+    t.core.now += SLEEP_MS;
+    return t.scan();
+  }
+
+  async function awake(t: Awaited<ReturnType<typeof setup>>, minutes: number) {
+    let report: ScanReport | undefined;
+    for (let i = 0; i < minutes; i++) {
+      t.core.now += SCAN_INTERVAL_MS;
+      report = await t.scan();
+    }
+    return report!;
+  }
+
+  it("re-sends it once, only after two punctual scans while awake, in any event order", async () => {
+    for (const order of [
+      "interrupted-first",
+      "rejected-first",
+      "rejected-after-failure",
+    ] as const) {
+      const t = await setup();
+      t.core.now += SLEEP_MS;
+      const { requestId, rejected } = resumeTimedOut(t, "thr_resume", { order });
+      await failed(t, "thr_resume", requestId);
+      if (order === "rejected-after-failure") {
+        expect(entry(await t.scan(), "thr_resume")?.reason).toBe("interrupted:provider-turn-idle");
+        rejected();
+      }
+      expect(entry(await t.scan(), "thr_resume")).toMatchObject({
+        state: "waiting",
+        reason: "waiting-for-awake",
+      });
+      expect(entry(await awake(t, 1), "thr_resume")?.reason).toBe("waiting-for-awake");
+      expect(t.probes).toEqual([]);
+
+      expect(entry(await awake(t, 1), "thr_resume")?.state).toBe("resumed");
+      expect(t.retries()).toEqual([
+        [{ threadId: "thr_resume", turnRequestId: requestId, reason: "Connectivity restored" }],
+      ]);
+      expect(t.probes).toEqual(["chatgpt"]);
+      const retried = t.core.lastRequest("thr_resume")!.data;
+      expect(retried).toMatchObject({ retryOfRequestId: requestId, retryAttempt: 2 });
+      expect(retried.input).toEqual([
+        { type: "text", text: ORIGINAL_TASK, mentions: [], visibility: "agent-only" },
+      ]);
+    }
+  });
+
+  it("starts counting again at each wake, so a short wake never sends it", async () => {
+    const t = await setup();
+    const { requestId } = resumeTimedOut(t, "thr_dark", {});
+    await failed(t, "thr_dark", requestId);
+    for (let wakes = 0; wakes < 3; wakes++) {
+      expect(entry(await wake(t), "thr_dark")?.reason).toBe("waiting-for-awake");
+      expect(entry(await awake(t, 1), "thr_dark")?.reason).toBe("waiting-for-awake");
+    }
+    expect(t.retries()).toEqual([]);
+    expect(entry(await awake(t, 1), "thr_dark")?.state).toBe("resumed");
+  });
+
+  it("waits for connectivity after the wake like any connectivity failure", async () => {
+    const t = await setup({ reachable: false });
+    const { requestId } = resumeTimedOut(t, "thr_dns", {});
+    await failed(t, "thr_dns", requestId);
+    expect(entry(await awake(t, 2), "thr_dns")?.reason).toBe(
+      "waiting-for-connectivity (chatgpt: ETIMEDOUT)",
+    );
+    t.setReachable(true);
+    expect(entry(await awake(t, 1), "thr_dns")?.state).toBe("resumed");
+    expect(t.retries()).toHaveLength(1);
+  });
+
+  it("never retries the chain a second time when the retry's own thread/resume times out", async () => {
+    const t = await setup();
+    const { requestId } = resumeTimedOut(t, "thr_again", {});
+    await failed(t, "thr_again", requestId);
+    expect(entry(await awake(t, 2), "thr_again")?.state).toBe("resumed");
+    const { requestId: retryId } = resumeTimedOut(t, "thr_again", {
+      retryOf: { requestId, attempt: 2 },
+    });
+    await failed(t, "thr_again", retryId, { attemptNumber: 2 });
+    for (let i = 0; i < 4; i++) {
+      expect(entry(await awake(t, 1), "thr_again")).toMatchObject({
+        state: "skipped",
+        reason: "interrupted:provider-turn-idle",
+      });
+    }
+    expect(t.retries()).toHaveLength(1);
+  });
+
+  it("leaves it to a newer request, such as an Automations retry, that arrives first", async () => {
+    const t = await setup();
+    const { requestId } = resumeTimedOut(t, "thr_newer", {});
+    await failed(t, "thr_newer", requestId);
+    await awake(t, 1);
+    t.core.startTurn("thr_newer", {
+      input: [{ type: "text", text: ORIGINAL_TASK, mentions: [] }],
+      execution: CODEX_HIGH,
+    });
+    expect(entry(await awake(t, 2), "thr_newer")).toBeUndefined();
+    t.core.completeTurn("thr_newer");
+    expect(entry(await awake(t, 1), "thr_newer")).toBeUndefined();
+    expect(t.retries()).toEqual([]);
+  });
+
+  it("drops it when the input is acknowledged late or the thread is stopped", async () => {
+    const t = await setup();
+    const { requestId: late } = resumeTimedOut(t, "thr_late", {});
+    await failed(t, "thr_late", late);
+    const { requestId: stopped } = resumeTimedOut(t, "thr_stopped", {});
+    await failed(t, "thr_stopped", stopped);
+    expect(entry(await awake(t, 1), "thr_late")?.reason).toBe("waiting-for-awake");
+    t.core.append("thr_late", "turn/input/accepted", { clientRequestId: late });
+    t.core.append("thr_stopped", "system/thread/interrupted", { reason: "manual-stop" });
+    const report = await awake(t, 3);
+    expect(entry(report, "thr_late")?.reason).toBe("interrupted:provider-turn-idle");
+    expect(entry(report, "thr_stopped")?.reason).toBe("interrupted:manual-stop");
+    expect(t.retries()).toEqual([]);
+  });
+
+  it("re-reads the turn right before sending and drops it when it changed meanwhile", async () => {
+    let onProbe = () => {};
+    const t = await setup({ onProbe: () => onProbe() });
+    const { requestId } = resumeTimedOut(t, "thr_swap", {});
+    await failed(t, "thr_swap", requestId);
+    await awake(t, 1);
+    onProbe = () => t.core.append("thr_swap", "turn/started", {});
+    expect(entry(await awake(t, 1), "thr_swap")).toMatchObject({
+      state: "skipped",
+      reason: "resume-timeout-changed",
+    });
+    expect(t.retries()).toEqual([]);
+  });
+
+  it("does not send on the way out of a sleep that happened during the scan", async () => {
+    let onProbe = () => {};
+    const t = await setup({ onProbe: () => onProbe() });
+    const { requestId } = resumeTimedOut(t, "thr_nap", {});
+    await failed(t, "thr_nap", requestId);
+    await awake(t, 1);
+    onProbe = () => {
+      t.core.now += SLEEP_MS;
+      onProbe = () => {};
+    };
+    expect(entry(await awake(t, 1), "thr_nap")?.reason).toBe("waiting-for-awake");
+    expect(entry(await awake(t, 1), "thr_nap")?.reason).toBe("waiting-for-awake");
+    expect(t.retries()).toEqual([]);
+    expect(entry(await awake(t, 1), "thr_nap")?.state).toBe("resumed");
+  });
+
+  it("counts a sleep inside a scan that sent nothing as a new wake", async () => {
+    let onProbe = () => {};
+    const t = await setup({ onProbe: () => onProbe() });
+    const { requestId } = resumeTimedOut(t, "thr_wait", {});
+    await failed(t, "thr_wait", requestId);
+    failedThread(t.core, "thr_other");
+    onProbe = () => {
+      t.core.now += SLEEP_MS;
+      onProbe = () => {};
+    };
+    t.setReachable(false);
+    expect(entry(await awake(t, 1), "thr_wait")?.reason).toBe("waiting-for-awake");
+    t.setReachable(true);
+    expect(entry(await awake(t, 1), "thr_wait")?.reason).toBe("waiting-for-awake");
+    expect(entry(await awake(t, 1), "thr_wait")?.state).toBe("resumed");
+  });
+
+  it("keeps holds and pending questions", async () => {
+    const t = await setup();
+    const { requestId: held } = resumeTimedOut(t, "thr_held", {});
+    await failed(t, "thr_held", held);
+    expect((await t.host.harness.runCli(["hold", "thr_held"])).exitCode).toBe(0);
+    const { requestId: asking } = resumeTimedOut(t, "thr_asking", {});
+    t.core.setThread("thr_asking", { hasPendingInteraction: true });
+    await failed(t, "thr_asking", asking);
+    const report = await awake(t, 3);
+    expect(entry(report, "thr_held")?.reason).toBe("held");
+    expect(entry(report, "thr_asking")?.reason).toBe("pending-interaction");
+    expect(t.retries()).toEqual([]);
+  });
+
+  it.each([
+    [
+      "another method timed out",
+      { rejected: { message: "JSON-RPC request timed out: turn/start" } },
+    ],
+    ["an unconfirmed turn/start", { rejected: { reason: "turn_start_unconfirmed" } }],
+    ["the rejection names another request", { rejected: { requestId: "creq_other" } }],
+    ["no rejection was recorded", { rejected: null }],
+    ["the turn started", { after: ["turn/started"] }],
+    ["the provider accepted the input", { after: ["turn/input/accepted"] }],
+    ["the provider has no reachability probe", { providerId: "acp-provider" }],
+  ] as const)("does not retry when %s", async (_, args) => {
+    const t = await setup();
+    const id = "thr_neg";
+    const { requestId } = resumeTimedOut(t, id, args as Parameters<typeof resumeTimedOut>[2]);
+    await failed(t, id, requestId);
+    expect(entry(await awake(t, 3), id)).toMatchObject({
+      state: "skipped",
+      reason: "interrupted:provider-turn-idle",
+    });
+    expect(t.retries()).toEqual([]);
+    expect(t.probes).toEqual([]);
+  });
+
+  it.each([
+    ["it failed before this plugin started", null],
+    ["core reported accepted input", { inputAccepted: true }],
+    ["it was already a retry", { attemptNumber: 2 }],
+  ] as const)("does not retry when %s", async (_, report) => {
+    const t = await setup();
+    const { requestId } = resumeTimedOut(t, "thr_unseen", {});
+    if (report !== null) await failed(t, "thr_unseen", requestId, report);
+    expect(entry(await awake(t, 3), "thr_unseen")?.reason).toBe("interrupted:provider-turn-idle");
+    expect(t.retries()).toEqual([]);
   });
 });

@@ -162,6 +162,17 @@ export async function latestRequest(bb: BbPluginApi, threadId: string) {
   return event === undefined ? null : parseRequest(event);
 }
 
+/** One of the thread's last ten requests, by its id. */
+export async function findRequest(bb: BbPluginApi, threadId: string, requestId: string) {
+  const recent = await listEvents(bb, {
+    threadId,
+    types: ["client/turn/requested"],
+    order: "desc",
+    limit: 10,
+  });
+  return recent.map(parseRequest).find((request) => request.requestId === requestId);
+}
+
 export async function requestsAfter(bb: BbPluginApi, threadId: string, afterSeq: number) {
   return (
     await listEvents(bb, {

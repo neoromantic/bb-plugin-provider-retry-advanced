@@ -1,5 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { makeHostResponse, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 
 /** A `threads.list` row: the `threads.get` DTO plus list-only fields. */
 type Thread = ReturnType<typeof makeThreadResponse> & {
@@ -721,6 +721,12 @@ export class FakeCore {
           },
         },
       },
+      hosts: {
+        list: async () =>
+          [...this.hostsOnline].map(([id, online]) =>
+            makeHostResponse({ id, name: id, status: online ? "connected" : "disconnected" }),
+          ),
+      },
       plugins: { experimental_discoverRpc: async () => [] },
     };
   }
@@ -792,6 +798,10 @@ export const FAILURES = {
   rateLimit: {
     detail: "usage limit reached",
     errorInfo: { category: "rate-limit", providerCode: "usage_limit_reached", httpStatusCode: 429 },
+  },
+  poolNoAccount: {
+    detail: "API Error: Request rejected (429) · No Account Pooler account is currently eligible.",
+    errorInfo: { category: "rate-limit", providerCode: null, httpStatusCode: 429 },
   },
   overloaded: {
     detail: "Overloaded",

@@ -1,5 +1,12 @@
 import type { BbPluginApi, MessageDispatchHookContext } from "@get-bb/plugin-sdk";
+import {
+  ACCOUNT_WAIT_LIMIT_MS,
+  createAccountWaits,
+  readAvailability,
+  type AccountWait,
+} from "./account-wait.js";
 import type { RetryDiagnostic } from "./diagnostics.js";
+import type { RetryAvailability } from "./retry-contract.js";
 import type { ProbeFn, ProbeResult } from "./probe.js";
 import {
   hasPendingInteraction,
@@ -15,6 +22,7 @@ import {
 } from "./continuations.js";
 import {
   classifyFailedTurn,
+  resumeProbeTargetForProvider,
   type EventLike,
   type FailureClass,
   type ProbeTargetId,
@@ -26,7 +34,17 @@ export const SCAN_INTERVAL_MS = 60_000;
 /** Shown verbatim on the queued retry card; also marks this plugin's own rows. */
 export const TRANSPORT_RETRY_REASON = "Connectivity restored";
 
-const OWN_RETRY_REASONS = new Set([TRANSPORT_RETRY_REASON, "Rate limited", "Provider overloaded"]);
+export const ACCOUNT_RETRY_REASON = "Account signed in";
+
+/** One sign-in frees every waiting thread; each scan continues at most this many. */
+export const ACCOUNT_RETRIES_PER_SCAN = 5;
+
+const OWN_RETRY_REASONS = new Set([
+  TRANSPORT_RETRY_REASON,
+  ACCOUNT_RETRY_REASON,
+  "Rate limited",
+  "Provider overloaded",
+]);
 
 const ARMED_KEY = "armed";
 
@@ -35,6 +53,14 @@ const WORKFLOW_ENGINE_PLUGIN_ID = "workflows";
 const LIST_PAGE_SIZE = 200;
 
 const NOT_READY_WAIT_MS = 10_000;
+
+const SCAN_LATE_MS = 30_000;
+
+const RESUME_AWAKE_MS = 120_000;
+
+const RESUME_TIMEOUT_MESSAGE = "JSON-RPC request timed out: thread/resume";
+
+const RESUME_TIMEOUT_TERMINALS = new Set(["incomplete", "interrupted:provider-turn-idle"]);
 
 export type ScanEntryState = "resumed" | "waiting" | "skipped";
 
@@ -45,6 +71,8 @@ export interface ScanEntry {
   reason: string;
   /** Open Claude background work (workflows, agents, commands) at scan time. */
   openBackgroundTasks?: number;
+  /** The pool's answer, for a turn waiting for a sign-in. */
+  availability?: RetryAvailability;
 }
 
 export interface ScanReport {
@@ -64,6 +92,8 @@ interface FailedTurn {
   requestId: string;
   originalRequestId: string;
   failure: FailureClass;
+  resumeTimeout?: true;
+  accountWait?: AccountWait;
 }
 
 interface ThreadState {
@@ -77,6 +107,7 @@ interface ThreadState {
 interface ThreadRow extends ThreadState {
   hasPendingInteraction: boolean;
   originPluginId: string | null;
+  environmentHostId: string | null;
   activity?: {
     activeBackgroundAgentCount: number;
     activeBackgroundCommandCount: number;
@@ -155,10 +186,19 @@ export interface TransportRecovery {
   /** Clear a hold and a cancelled failure for this thread. */
   release(threadId: string): Promise<void>;
   isHeld(threadId: string): boolean;
+  /** The user cancelled this chain, or its last failure was a refused sign-in. */
+  isStopped(threadId: string, chain: string, lastFailedRequestId: string): boolean;
   /** Stop auto-recovering the thread's current failed turn chain and withdraw its rows. */
   skipCurrentFailure(threadId: string): Promise<string | null>;
   /** Any turn on the thread failed (core's `turn.failed`). */
-  noteFailure(threadId: string): void;
+  noteFailure(failure: {
+    threadId: string;
+    requestId: string;
+    inputAccepted: boolean;
+    attemptNumber: number;
+  }): void;
+  /** Every pooled account needs a sign-in: wait for one; returns the reason to show. */
+  waitForAccount(failure: { threadId: string; requestId: string }): Promise<string>;
   /** A queued retry row was removed before it dispatched. */
   onRetryRowCancelled(entry: {
     id: string;
@@ -195,6 +235,7 @@ export function isOwnRetryRow(row: Pick<QueueRow, "payload">): row is QueueRow &
 
 export function createTransportRecovery(bb: BbPluginApi, options: TransportRecoveryOptions) {
   const now = options.now ?? Date.now;
+  const accountWaits = createAccountWaits(bb, now);
   const failedTurns = new Map<string, FailedTurn>();
   const recorded = new Map<string, string>();
   const held = new Set<string>();
@@ -207,6 +248,10 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
   const selfDeleting = new Set<string>();
   const workflowsSeen = new Map<string, WorkflowRecord>();
   const workflowReady = new Map<string, number>();
+  const resumeCandidates = new Map<string, { requestId: string; at: number }>();
+  let awakeSince = 0;
+  let scanStartedAt = 0;
+  let lastScanEnd: number | null = null;
   let running: Promise<ScanReport> | null = null;
   let last: ScanReport | null = null;
 
@@ -605,7 +650,46 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
     } satisfies FailedTurn;
   }
 
-  async function record(entry: ScanEntry, at: number) {
+  async function resumeTimeoutFailure(thread: ThreadState, failed: FailedTurn) {
+    const noted = resumeCandidates.get(thread.id);
+    if (noted?.requestId !== failed.requestId || failed.requestId !== failed.originalRequestId)
+      return null;
+    if (failed.failure.kind !== "other" || !RESUME_TIMEOUT_TERMINALS.has(failed.failure.reason))
+      return null;
+    const target = resumeProbeTargetForProvider(thread.providerId);
+    if (target === null) return null;
+    const rejection = await firstEvent({
+      threadId: thread.id,
+      types: ["client/turn/rejected"],
+      afterSeq: failed.requestSeq,
+      order: "desc",
+    });
+    const data = (rejection?.data ?? {}) as {
+      requestId?: unknown;
+      reason?: unknown;
+      message?: unknown;
+    };
+    if (
+      data.requestId !== failed.requestId ||
+      data.reason !== "provider_timeout" ||
+      data.message !== RESUME_TIMEOUT_MESSAGE
+    )
+      return null;
+    const started = await firstEvent({
+      threadId: thread.id,
+      types: ["turn/started", "turn/input/accepted"],
+      afterSeq: failed.requestSeq,
+      order: "asc",
+    });
+    if (started !== undefined) return null;
+    return {
+      ...failed,
+      failure: { kind: "transport", route: { kind: "provider", target }, signal: "thread/resume" },
+      resumeTimeout: true,
+    } satisfies FailedTurn;
+  }
+
+  async function record(entry: ScanEntry, at: number, retryReason = TRANSPORT_RETRY_REASON) {
     if (entry.requestId === null) return;
     const key = `${entry.requestId}:${entry.state}:${entry.reason}`;
     if (recorded.get(entry.threadId) === key) return;
@@ -613,10 +697,10 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
     const diagnostic: RetryDiagnostic = {
       requestId: entry.requestId,
       observedAt: at,
-      availability: { kind: "not-routed" },
+      availability: entry.availability ?? { kind: "not-routed" },
       decision:
         entry.state === "resumed"
-          ? { kind: "retry", reason: TRANSPORT_RETRY_REASON, sendAt: at }
+          ? { kind: "retry", reason: retryReason, sendAt: at }
           : { kind: "decline", reason: entry.reason },
     };
     await bb.storage.kv.set(`decision:${entry.threadId}`, diagnostic);
@@ -708,6 +792,8 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
 
   async function doScan() {
     const at = now();
+    scanStartedAt = at;
+    if (lastScanEnd === null || at - lastScanEnd > SCAN_INTERVAL_MS + SCAN_LATE_MS) awakeSince = at;
     const report: ScanReport = {
       at,
       enabled: options.enabled(),
@@ -744,14 +830,21 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
         skip("workflow-engine-owned");
         continue;
       }
-      const failed = await loadFailedTurn(thread);
-      if (failed === null) {
+      const loaded = await loadFailedTurn(thread);
+      if (loaded === null) {
         skip("no-failed-turn");
         continue;
       }
-      if (failed.failure.kind !== "transport") {
-        skip(failed.failure.reason, failed.requestId);
-        continue;
+      let failed = loaded;
+      if (loaded.failure.kind !== "transport") {
+        const resumable = await resumeTimeoutFailure(thread, loaded);
+        const accountWait = accountWaits.find(thread.id, loaded.requestId);
+        if (resumable !== null) failed = resumable;
+        else if (accountWait?.used === false) failed = { ...loaded, accountWait };
+        else {
+          skip(loaded.failure.reason, loaded.requestId);
+          continue;
+        }
       }
       const entry: ScanEntry = {
         threadId: thread.id,
@@ -765,6 +858,13 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
       else if (skipped.get(thread.id) === failed.originalRequestId) entry.reason = "cancelled";
       else if (thread.hasPendingInteraction) entry.reason = "pending-interaction";
       else if (withRetryRow.has(thread.id)) entry.reason = "retry-queued";
+      else if (
+        failed.resumeTimeout &&
+        at - Math.max(awakeSince, resumeCandidates.get(thread.id)!.at) < RESUME_AWAKE_MS
+      ) {
+        entry.state = "waiting";
+        entry.reason = "waiting-for-awake";
+      }
       if (entry.reason !== "") {
         await record(entry, at);
         continue;
@@ -788,7 +888,15 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
     }
     for (const target of targets) report.probes[target] = await options.probe(target);
 
+    let accountRetries = 0;
     for (const { thread, failed, entry } of candidates) {
+      const wait = failed.accountWait;
+      if (wait !== undefined && accountRetries === ACCOUNT_RETRIES_PER_SCAN) {
+        entry.state = "waiting";
+        entry.reason = `waiting-for-next-scan (${ACCOUNT_RETRIES_PER_SCAN} threads continue per scan after a sign-in)`;
+        await record(entry, at);
+        continue;
+      }
       const route = failed.failure.kind === "transport" ? failed.failure.route : null;
       const probe = route?.kind === "provider" ? report.probes[route.target] : undefined;
       if (route?.kind === "provider" && probe?.reachable !== true) {
@@ -797,14 +905,56 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
         await record(entry, at);
         continue;
       }
-      entry.reason = await resume(thread.id, failed);
-      entry.state = entry.reason === "resumed" ? "resumed" : "skipped";
-      await record(entry, at);
+      if (failed.resumeTimeout) {
+        if (now() - at > SCAN_LATE_MS) {
+          awakeSince = now();
+          entry.state = "waiting";
+          entry.reason = "waiting-for-awake";
+          await record(entry, at);
+          continue;
+        }
+        const fresh = await loadFailedTurn(thread);
+        if (fresh === null || (await resumeTimeoutFailure(thread, fresh)) === null) {
+          entry.reason = "resume-timeout-changed";
+          await record(entry, at);
+          continue;
+        }
+        resumeCandidates.delete(thread.id);
+      }
+      const reason = wait === undefined ? TRANSPORT_RETRY_REASON : ACCOUNT_RETRY_REASON;
+      entry.reason = await resume(thread.id, failed, reason, async () =>
+        wait === undefined ? null : accountNotReady(thread, wait, entry),
+      );
+      if (entry.reason === "resumed") entry.state = "resumed";
+      if (wait !== undefined && entry.state === "resumed") accountRetries += 1;
+      await record(entry, at, reason);
     }
     return report;
   }
 
-  async function resume(threadId: string, failed: FailedTurn) {
+  async function accountNotReady(thread: ThreadRow, wait: AccountWait, entry: ScanEntry) {
+    if (now() - wait.since >= ACCOUNT_WAIT_LIMIT_MS)
+      return `account-wait-expired (no signed-in account for ${ACCOUNT_WAIT_LIMIT_MS / 3_600_000} hours)`;
+    const host = (await bb.sdk.hosts.list()).find(({ id }) => id === thread.environmentHostId);
+    if (host?.status === "disconnected" && host.lifecycle.phase === "active") {
+      entry.state = "waiting";
+      return `waiting-for-machine (${host.name})`;
+    }
+    const pool = await readAvailability(bb, { threadId: thread.id, requestId: wait.requestId });
+    entry.availability = pool;
+    if (pool.kind === "ready") return null;
+    entry.state = "waiting";
+    if (pool.kind === "blocked")
+      return `waiting-for-account (limit resets ${new Date(pool.retryAt).toISOString()})`;
+    return `waiting-for-account (${pool.kind === "unavailable" ? pool.reason : pool.kind})`;
+  }
+
+  async function resume(
+    threadId: string,
+    failed: FailedTurn,
+    reason: string,
+    lastCheck: () => Promise<string | null>,
+  ) {
     const current = (await bb.sdk.threads.get({ threadId })) as unknown as ThreadState;
     if (current.archivedAt !== null || current.deletedAt !== null) return "state-changed:archived";
     if (current.status !== "error") return `state-changed:${current.status}`;
@@ -813,19 +963,21 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
     if (!armed) return "not-armed";
     const why = ineligible({ threadId, status: current.status, chain: failed.originalRequestId });
     if (why !== null) return why;
+    const blocked = await lastCheck();
+    if (blocked !== null) return blocked;
     inflight.set(threadId, failed.originalRequestId);
     try {
       await bb.sdk.threads.retry({
         threadId,
         turnRequestId: failed.requestId,
-        reason: TRANSPORT_RETRY_REASON,
+        reason,
       });
-      bb.log.info(`Connectivity restored: resumed ${threadId} (${failed.requestId}).`);
+      bb.log.info(`${reason}: resumed ${threadId} (${failed.requestId}).`);
       return "resumed";
     } catch (error) {
       const { status, code } = errorStatus(error);
       if (status === 409) return `core:${code ?? "conflict"}`;
-      bb.log.warn(`Connectivity retry failed for ${threadId}: ${String(error)}`);
+      bb.log.warn(`Automatic retry failed for ${threadId}: ${String(error)}`);
       return `retry-error:${code ?? status ?? "unknown"}`;
     } finally {
       inflight.delete(threadId);
@@ -843,6 +995,7 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
   const recovery: TransportRecovery = {
     async init() {
       armed = (await bb.storage.kv.get(ARMED_KEY)) !== undefined;
+      await accountWaits.init();
       for (const key of await bb.storage.kv.list("hold:")) held.add(key.slice("hold:".length));
       for (const key of await bb.storage.kv.list("workflow:")) {
         const record = await bb.storage.kv.get<WorkflowRecord>(key);
@@ -860,6 +1013,9 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
           return report;
         })
         .finally(() => {
+          const end = now();
+          if (end - scanStartedAt > SCAN_LATE_MS) awakeSince = end;
+          lastScanEnd = end;
           running = null;
         });
       return running;
@@ -888,6 +1044,8 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
       await bb.storage.kv.delete(`skip:${threadId}`);
     },
     isHeld: (threadId) => held.has(threadId),
+    isStopped: (threadId, chain, lastFailedRequestId) =>
+      skipped.get(threadId) === chain || accountWaits.find(threadId, lastFailedRequestId) !== null,
     async skipCurrentFailure(threadId) {
       const thread = (await bb.sdk.threads.get({ threadId })) as unknown as ThreadState;
       if (thread.status !== "error") return null;
@@ -897,12 +1055,16 @@ export function createTransportRecovery(bb: BbPluginApi, options: TransportRecov
       await withdrawThreadRows(threadId, "cancelled", failed.originalRequestId);
       return failed.originalRequestId;
     },
-    noteFailure(threadId) {
+    noteFailure({ threadId, requestId, inputAccepted, attemptNumber }) {
+      if (!inputAccepted && attemptNumber === 1)
+        resumeCandidates.set(threadId, { requestId, at: now() });
+      else resumeCandidates.delete(threadId);
       generation.set(threadId, (generation.get(threadId) ?? 0) + 1);
       failedTurns.delete(threadId);
       currentChain.delete(threadId);
       refresh(threadId);
     },
+    waitForAccount: (failure) => accountWaits.start(failure),
     async onRetryRowCancelled(entry) {
       if (selfDeleting.has(entry.id)) return;
       if (isWorkflowRow(entry as QueueRow)) return forgetWorkflow(entry.threadId);

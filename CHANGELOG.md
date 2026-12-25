@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.0
+
+- **Needs BB 0.52.0 or later** (was 0.46.1). The new `thread/resume` retry relies on BB saying
+  `provider_timeout` when a request timed out before the turn started. BB 0.52.0 is the first stable
+  version that does; 0.51.0 and older report such a timeout as a generic failure. On an older BB
+  stay on 0.2.2; a new install there works from Git with `^0.2.2`, not by name. A Git range of `^0.2.x` does not reach 0.3.0: run
+  `bb plugin update provider-retry-advanced --range '^0.3.0'`.
+- `unfinishedFollowUp` no longer sends back a turn that was cancelled, or whose last failure was a
+  refused Account Pooler sign-in, after a system notification.
+- Wait for a sign-in instead of dropping the turn when every enabled Account Pooler account needs
+  one. Before, the plugin declined such a turn at once with `pool-unavailable (authentication)` and
+  never looked at it again. Now it asks the pool for its account state at each scan, without a model
+  call, and continues the turn once when an account is ready, at most five threads per scan. A newer
+  turn, your own retry, a hold or a cancel stops it. The account and the time limit are checked right
+  before the retry, and nothing is queued for an offline machine (`waiting-for-machine`). The wait survives a plugin
+  reload and a BB restart; after 72 hours the turn stays failed with `account-wait-expired`. Part of
+  `transportRecovery`; other pool answers are declined as before.
+  Known limit: a retry already in BB's queue goes out without another account check. It can go out
+  once into a pool that has lost its account again, or after the 72 hours; the turn then fails and a
+  person has to continue it. Sign-in expiry and a BB restart during the wait are covered by tests with
+  a fake core, not checked on a live BB.
+- Retry once a turn that never started because BB's `thread/resume` request to the provider
+  session timed out. On a Mac this happens when it wakes for a few seconds, an automation or
+  message sends a turn, and it sleeps again before the provider answers; BB then stops the
+  turn and the request is rejected with `provider_timeout`. The plugin re-sends it only when
+  core rejected that same request with `provider_timeout` for `thread/resume`, no turn started
+  and no input was accepted, the failure was a first attempt seen live, and two scans in a row
+  ran on time while awake. It reads the turn again right before sending, and a sleep during a
+  scan starts the count again. At most one retry per chain; Codex, Claude Code and
+  Antigravity (`antigravity-plus`, this case only). The plugin API does not name the timed-out
+  request; this follows BB 0.52.0's code.
+- The catalog category and overview now come from this repository (`bbMarketplace` in
+  `package.json`, `PLUGIN_OVERVIEW.md`).
+
 ## 0.2.2
 
 - Read thread events in pages of at most 100. BB 0.52.0 rejects `threads.events.list` with a

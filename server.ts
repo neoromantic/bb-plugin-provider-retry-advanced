@@ -1,9 +1,6 @@
 import { readRetryDiagnostic, retryDiagnosticContract } from "./src/diagnostics.js";
-import {
-  retryAvailabilityMethod,
-  retryAvailabilitySchema,
-  type RetryAvailability,
-} from "./src/retry-contract.js";
+import { readAvailability } from "./src/account-wait.js";
+import type { RetryAvailability } from "./src/retry-contract.js";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { registerProviderRetryCli } from "./src/cli.js";
 import { createFollowUps } from "./src/follow-ups.js";
@@ -68,7 +65,7 @@ export function createPlugin(options: PluginOptions = {}) {
         type: "boolean",
         label: "Resume after connectivity returns",
         description:
-          "Every 60 seconds, resume turns that failed because the provider or machine was unreachable, once it answers again. No attempt limit.",
+          "Every 60 seconds, resume turns that failed because the provider or machine was unreachable, once it answers again. No attempt limit. Also continue, once, turns that failed because every Account Pooler account needed a sign-in.",
         default: true,
       },
       workflowRecovery: {
@@ -137,6 +134,7 @@ export function createPlugin(options: PluginOptions = {}) {
       unfinishedFollowUp: () => unfinishedFollowUp,
       isArmed: () => recovery.isArmed(),
       isHeld: (threadId) => recovery.isHeld(threadId),
+      isStopped: (...failure) => recovery.isStopped(...failure),
       now,
     });
 
@@ -148,7 +146,7 @@ export function createPlugin(options: PluginOptions = {}) {
     await watchdog.init();
     await followUps.init();
     bb.events.on("turn.failed", async (event) => {
-      recovery.noteFailure(event.threadId);
+      recovery.noteFailure(event);
       await followUps
         .noteFailure(event)
         .catch((error: unknown) =>
@@ -159,43 +157,23 @@ export function createPlugin(options: PluginOptions = {}) {
       }
       const gate = () =>
         !recovery.isArmed() ? "not-armed" : recovery.isHeld(event.threadId) ? "held" : null;
-      const declineFor = async (reason: string) => {
+      const declineFor = async (
+        reason: string,
+        availability: RetryAvailability = { kind: "not-routed" },
+      ) => {
         await bb.storage.kv.set(`decision:${event.threadId}`, {
           requestId: event.requestId,
           observedAt: Date.now(),
-          availability: { kind: "not-routed" },
+          availability,
           decision: { kind: "decline", reason },
         });
         bb.log.info(`Automatic retry skipped for ${event.threadId}: ${reason}.`);
       };
       const before = gate();
       if (before !== null) return declineFor(before);
-      let availability: RetryAvailability = { kind: "not-routed" };
-      if (isRateLimitFailure(event)) {
-        const sources = await bb.sdk.plugins.experimental_discoverRpc({
-          method: retryAvailabilityMethod,
-        });
-        for (const source of sources) {
-          try {
-            const result = retryAvailabilitySchema.parse(
-              await bb.sdk.plugins.callRpc({
-                pluginId: source.pluginId,
-                method: retryAvailabilityMethod,
-                input: { threadId: event.threadId, requestId: event.requestId },
-                outputSchema: retryAvailabilitySchema as never,
-                signal: AbortSignal.timeout(5_000),
-              }),
-            );
-            if (result.kind !== "not-routed") {
-              availability = result;
-              break;
-            }
-          } catch (error) {
-            bb.log.warn(`Retry availability failed for ${event.threadId}: ${String(error)}`);
-            availability = { kind: "unavailable", reason: "source-unavailable" };
-          }
-        }
-      }
+      const availability: RetryAvailability = isRateLimitFailure(event)
+        ? await readAvailability(bb, { threadId: event.threadId, requestId: event.requestId })
+        : { kind: "not-routed" };
       const decision = decideRetry({
         availability,
         failure: event,
@@ -212,6 +190,13 @@ export function createPlugin(options: PluginOptions = {}) {
         });
       const after = gate();
       if (after !== null) return declineFor(after);
+      if (
+        transportRecovery &&
+        availability.kind === "unavailable" &&
+        availability.reason === "authentication"
+      ) {
+        return declineFor(await recovery.waitForAccount(event), availability);
+      }
       if (decision.kind === "decline") {
         await recordDecision();
         bb.log.info(
